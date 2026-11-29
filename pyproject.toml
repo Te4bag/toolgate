@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "toolgate"
+version = "0.0.1"
+description = "RL-trained tool-call guard for LLM agents, with a rationale-faithfulness study."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+# Direct dependencies, each pinned exactly (==). Full transitive pins: requirements.lock.
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest==9.2.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

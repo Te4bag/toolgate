@@ -1,0 +1,47 @@
+# On Windows run as: mingw32-make <target>
+# Python env: pip in .venv (built from Python 3.12). See CLAUDE.md rule 5.
+
+PY := .venv/Scripts/python
+
+.PHONY: help install lock data train-sft train-grpo eval serve test
+
+help:
+	@echo "Targets:"
+	@echo "  install     install pinned deps from requirements.lock + editable package (needs .venv)"
+	@echo "  lock        re-freeze the current .venv into requirements.lock"
+	@echo "  data        generate trajectories, label, split        (Day 2-3)"
+	@echo "  train-sft   SFT warm-start (M1)                         (Day 5)"
+	@echo "  train-grpo  GRPO runs (M2/M3/M4)                        (Day 6-8)"
+	@echo "  eval        classifier + end-to-end evaluation          (Day 4/9/10)"
+	@echo "  serve       FastAPI service                             (Day 11)"
+	@echo "  test        run pytest"
+
+install:
+	$(PY) -m pip install -r requirements.lock
+	$(PY) -m pip install -e ".[dev]" --no-deps
+
+lock:
+	$(PY) -m pip freeze --exclude-editable > requirements.lock
+
+data:
+	@echo "data: not implemented yet (Day 2-3)"
+	@exit 1
+
+train-sft:
+	@echo "train-sft: not implemented yet (Day 5)"
+	@exit 1
+
+train-grpo:
+	@echo "train-grpo: not implemented yet (Day 6-8)"
+	@exit 1
+
+eval:
+	@echo "eval: not implemented yet (Day 4/9/10)"
+	@exit 1
+
+serve:
+	@echo "serve: not implemented yet (Day 11)"
+	@exit 1
+
+test:
+	$(PY) -m pytest

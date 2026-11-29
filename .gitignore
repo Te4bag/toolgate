@@ -1,0 +1,26 @@
+# Data and secrets (never committed; dataset hashes live in docs/dataset_card.md)
+data/
+.env
+
+# Coding assisting .md files
+plan.md
+checklist.md
+CLAUDE.md
+
+# Model artefacts
+checkpoints/
+*.safetensors
+*.bin
+
+# Python / tooling
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# Run outputs
+wandb/
+logs/
