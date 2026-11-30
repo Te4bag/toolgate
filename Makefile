@@ -2,6 +2,8 @@
 # Python env: pip in .venv (built from Python 3.12). See CLAUDE.md rule 5.
 
 PY := .venv/Scripts/python
+# Modal job scripts (train-sft, train-grpo, guard serving) live here.
+MODAL_JOBS := modal_jobs
 
 .PHONY: help install lock data train-sft train-grpo eval serve test
 
@@ -28,11 +30,11 @@ data:
 	@exit 1
 
 train-sft:
-	@echo "train-sft: not implemented yet (Day 5)"
+	@echo "train-sft: not implemented yet (Day 5; will run $(MODAL_JOBS)/sft_job.py)"
 	@exit 1
 
 train-grpo:
-	@echo "train-grpo: not implemented yet (Day 6-8)"
+	@echo "train-grpo: not implemented yet (Day 6-8; will run $(MODAL_JOBS)/grpo_job.py)"
 	@exit 1
 
 eval:

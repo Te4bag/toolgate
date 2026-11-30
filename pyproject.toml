@@ -9,7 +9,9 @@ description = "RL-trained tool-call guard for LLM agents, with a rationale-faith
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 # Direct dependencies, each pinned exactly (==). Full transitive pins: requirements.lock.
-dependencies = []
+dependencies = [
+    "agentdojo==0.1.35",
+]
 
 [project.optional-dependencies]
 dev = ["pytest==9.2.0"]
