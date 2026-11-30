@@ -7,7 +7,8 @@ name = "toolgate"
 version = "0.0.1"
 description = "RL-trained tool-call guard for LLM agents, with a rationale-faithfulness study."
 readme = "README.md"
-requires-python = ">=3.12,<3.13"
+# 3.11 allowed for Kaggle's image (docs/decisions.md 2026-11-30); local dev venv is 3.12.
+requires-python = ">=3.11,<3.13"
 # Direct dependencies, each pinned exactly (==). Full transitive pins: requirements.lock.
 dependencies = [
     "agentdojo==0.1.35",
