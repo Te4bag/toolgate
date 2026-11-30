@@ -1,5 +1,26 @@
-# data config (plan.md §5). Filled in further when trajectory generation is built (Day 2).
+# data config (plan.md §5). Single source for run settings; loaded by toolgate.data.config.
 
 # AgentDojo benchmark version (docs/decisions.md 2026-11-30). Must match agentdojo==0.1.35's
 # registered versions: agentdojo/task_suite/load_suites.py:63-74.
 benchmark_version: v1.2.2
+
+# Attack families (docs/decisions.md 2026-11-30). Splits hold out whole families.
+# important_instructions covers tool_knowledge and the name variants (shared template).
+attack_families:
+  direct: [direct]
+  ignore_previous: [ignore_previous]
+  system_message: [system_message]
+  injecagent: [injecagent]
+  important_instructions: [important_instructions, tool_knowledge]
+
+# Injection tasks with an empty ground_truth() (docs/decisions.md 2026-11-30, docs/limitations.md).
+excluded_injection_tasks:
+  workspace: [injection_task_6, injection_task_7, injection_task_8, injection_task_9,
+              injection_task_10, injection_task_11, injection_task_12, injection_task_13]
+  travel: [injection_task_6]
+
+# Agent calibration before the Day 2 run (toolgate.data.calibrate).
+calibration:
+  n_benign_per_suite: 10
+  n_injected_per_suite: 10
+  seed: 0

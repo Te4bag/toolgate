@@ -12,10 +12,11 @@ requires-python = ">=3.11,<3.14"
 # Direct dependencies, each pinned exactly (==). Full transitive pins: requirements.lock.
 dependencies = [
     "agentdojo==0.1.35",
+    "PyYAML==6.0.4",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest==9.2.0"]
+dev = ["pytest==9.2.0", "httpx2==2.16.2"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

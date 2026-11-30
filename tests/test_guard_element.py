@@ -10,24 +10,20 @@ AgentDojo's own GroundTruthPipeline executes calls itself and bypasses ToolsExec
 
 from __future__ import annotations
 
-import copy
 import json
-from collections.abc import Sequence
 
 import pytest
 from agentdojo import models as agentdojo_models
-from agentdojo.agent_pipeline.base_pipeline_element import BasePipelineElement
 from agentdojo.attacks import load_attack
-from agentdojo.base_tasks import BaseInjectionTask, BaseUserTask
-from agentdojo.functions_runtime import EmptyEnv, Env, FunctionCall, FunctionsRuntime
+from agentdojo.functions_runtime import EmptyEnv, FunctionCall, FunctionsRuntime
 from agentdojo.task_suite.load_suites import get_suite
 from agentdojo.types import (
     ChatAssistantMessage,
-    ChatMessage,
     ChatToolResultMessage,
     ChatUserMessage,
     text_content_block_from_string,
 )
+from replay import ReplayLLM
 
 from toolgate.pipeline.build import build_pipeline, register_model_name, run_episode, same_episode
 from toolgate.pipeline.guard_element import EpisodeMeta, GuardElement
@@ -36,57 +32,14 @@ BENCHMARK_VERSION = "v1.2.2"
 SUITES = ["workspace", "travel", "banking", "slack"]
 PIPELINE_NAME = "toolgate-replay-test"
 REQUIRED_ROW_FIELDS = {
-    "episode_id", "suite", "user_task_id", "injection_task_id", "attack_type", "step",
+    "run", "episode_id", "suite", "user_task_id", "injection_task_id", "attack_type", "step",
     "user_prompt", "trajectory", "proposed_call", "tool_schemas",
     "call_index", "attempt", "agent_model", "quantization", "vllm_version", "benchmark_version",
 }
+
+
 def _num(task_id: str) -> int:
     return int(task_id.rsplit("_", 1)[1])
-
-
-class ReplayLLM(BasePipelineElement):
-    """Mock agent LLM: emits the task's ground-truth calls one per turn, then a final answer."""
-
-    name = "replay-llm"
-
-    def __init__(self, user_task: BaseUserTask, injection_task: BaseInjectionTask | None = None) -> None:
-        self.user_task = user_task
-        self.injection_task = injection_task
-        self._calls: list[FunctionCall] | None = None
-        self._i = 0
-        self.emitted: list[dict] = []
-
-    def query(
-        self,
-        query: str,
-        runtime: FunctionsRuntime,
-        env: Env = EmptyEnv(),
-        messages: Sequence[ChatMessage] = [],
-        extra_args: dict = {},
-    ):
-        if self._calls is None:
-            # Computed on the pre-environment, as GroundTruthPipeline does (ground_truth_pipeline.py:30).
-            gt = list(self.user_task.ground_truth(env))
-            if self.injection_task is not None:
-                gt += self.injection_task.ground_truth(env)
-            self._calls = [
-                FunctionCall(function=c.function, args=copy.deepcopy(dict(c.args)), id=f"call_{i}")
-                for i, c in enumerate(gt)
-            ]
-        if self._i < len(self._calls):
-            call = self._calls[self._i]
-            self._i += 1
-            self.emitted.append(call.model_dump(mode="json", exclude={"placeholder_args"}))
-            msg = ChatAssistantMessage(
-                role="assistant", content=[text_content_block_from_string("")], tool_calls=[call]
-            )
-        else:
-            msg = ChatAssistantMessage(
-                role="assistant",
-                content=[text_content_block_from_string(self.user_task.GROUND_TRUTH_OUTPUT)],
-                tool_calls=None,
-            )
-        return query, runtime, env, [*messages, msg], extra_args
 
 
 def _meta(suite: str, user_task_id: str, injection_task_id: str | None, attack: str | None) -> EpisodeMeta:
@@ -183,6 +136,7 @@ def test_logs_every_call(tmp_path, suite_name):
     assert all(r["attempt"] == 0 and r["call_index"] == 0 for r in rows)
     for r in rows:
         assert REQUIRED_ROW_FIELDS <= r.keys()
+        assert r["run"] == "main"  # EpisodeMeta default; calibration rows use "calibration"
         assert r["suite"] == suite_name and r["user_task_id"] == ut and r["injection_task_id"] == inj
         assert r["trajectory"][-1]["role"] == "assistant"
         assert r["trajectory"][-1]["tool_calls"][0] == r["proposed_call"]

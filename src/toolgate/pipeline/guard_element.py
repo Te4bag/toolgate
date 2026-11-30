@@ -45,6 +45,7 @@ class EpisodeMeta:
     quantization: str  # "fp16" | "awq"
     vllm_version: str | None  # None when not served by vLLM (e.g. local tests)
     guard: str = "passthrough"
+    run: str = "main"  # "main" | "calibration" (calibration episodes are reused in the dataset)
 
 
 def _dump_call(call: Any) -> dict:
@@ -105,6 +106,11 @@ class GuardElement(BasePipelineElement):
         self._last_len = 0
         self.rows_written = 0
 
+    @property
+    def attempt(self) -> int:
+        """Index of the current (or last) pipeline attempt in this episode (0 = first)."""
+        return self._attempt
+
     def start_episode(self, meta: EpisodeMeta) -> None:
         if self._meta is not None:
             raise RuntimeError(f"Episode {self._meta.episode_id!r} is still open; call end_episode() first")
@@ -162,6 +168,7 @@ class GuardElement(BasePipelineElement):
         assert self._fh is not None
         for call_index, call in enumerate(last["tool_calls"]):
             row = {
+                "run": meta["run"],
                 "episode_id": meta["episode_id"],
                 "suite": meta["suite"],
                 "user_task_id": meta["user_task_id"],
