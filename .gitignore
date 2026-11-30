@@ -7,6 +7,9 @@ plan.md
 checklist.md
 CLAUDE.md
 
+# Diagrams: private until the project is finished; remove this entry to publish
+svg/
+
 # Model artefacts
 checkpoints/
 *.safetensors
