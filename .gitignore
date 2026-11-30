@@ -1,5 +1,6 @@
 # Data and secrets (never committed; dataset hashes live in docs/dataset_card.md)
-data/
+# Anchored to the repo root: an unanchored `data/` also ignored the src/toolgate/data/ package.
+/data/
 .env
 
 # Coding assisting .md files
