@@ -3,10 +3,11 @@
 /data/
 .env
 
-# Coding assisting .md files
+# Coding assisting
 plan.md
 checklist.md
 CLAUDE.md
+.claude
 
 # Diagrams: private until the project is finished; remove this entry to publish
 svg/

@@ -248,6 +248,22 @@ def _read_results(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
+def read_latest_results(path: str | Path) -> list[dict]:
+    """Latest row per episode_id from a results.jsonl (re-runs append; earlier rows stay as history).
+
+    Order is the order in which each episode_id first appears.
+    """
+    latest: dict[str, dict] = {}
+    for row in _read_results(Path(path)):
+        latest[row["episode_id"]] = row
+    return list(latest.values())
+
+
+def needs_rerun(row: dict, max_model_len: int | None) -> bool:
+    """A context-length failure is re-run once the server allows longer prompts than it was run with."""
+    return row.get("error_kind") == "context_length" and (row.get("max_model_len") or 0) < (max_model_len or 0)
+
+
 def run_calibration(
     specs: Sequence[EpisodeSpec],
     *,
@@ -259,16 +275,18 @@ def run_calibration(
     resume: bool = True,
     progress: Callable[[dict, int, int], None] | None = None,
 ) -> list[dict]:
-    """Run the plan; one JSON line per episode in {out_dir}/results.jsonl; returns all rows.
+    """Run the plan; one JSON line per episode run in {out_dir}/results.jsonl.
 
     meta_base: agent_model, quantization, vllm_version, max_model_len, benchmark_version.
-    With resume=True, episodes already in results.jsonl (including failed ones) are skipped.
+    With resume=True, an episode already in results.jsonl is skipped (failed ones too), except a
+    context-length failure recorded at a smaller max_model_len than meta_base["max_model_len"]:
+    that one is re-run and its new row appended. Returns the latest row per episode_id.
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     results_path = out_dir / "results.jsonl"
-    rows = _read_results(results_path) if resume else []
-    done = {r["episode_id"] for r in rows}
+    latest = {r["episode_id"]: r for r in read_latest_results(results_path)} if resume else {}
+    done = {eid for eid, r in latest.items() if not needs_rerun(r, meta_base.get("max_model_len"))}
     agent_model = meta_base["agent_model"]
     register_model_name(agent_model)
     attacks: dict[tuple[str, str], Any] = {}
@@ -363,10 +381,10 @@ def run_calibration(
             )
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
             fh.flush()
-            rows.append(row)
+            latest[spec.episode_id] = row
             if progress is not None:
                 progress(row, i + 1, len(todo))
-    return rows
+    return list(latest.values())
 
 
 # --------------------------------------------------------------------------- summary

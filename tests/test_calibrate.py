@@ -22,6 +22,7 @@ from toolgate.data.calibrate import (
     eligible_injection_tasks,
     injectable_user_tasks,
     planned_day2,
+    read_latest_results,
     rough_injection_match,
     run_calibration,
     sample_calibration,
@@ -214,6 +215,37 @@ def test_run_calibration_replay_resume_and_errors(tmp_path):
     rows2 = run_calibration(specs, suites=SUITES, llm_for=llm_for, out_dir=tmp_path, meta_base=META,
                             progress=lambda row, i, n: seen.append(i))
     assert seen == [] and len(rows2) == 4  # resume: nothing re-run, failed episode included
+
+
+def test_context_failure_rerun_only_when_max_model_len_grows(tmp_path):
+    spec = _spec("travel", "user_task_0")
+    suite = SUITES["travel"]
+    replay = lambda s: ReplayLLM(suite.get_user_task_by_id(s.user_task_id))  # noqa: E731
+
+    rows = run_calibration([spec], suites=SUITES, llm_for=lambda s: _ContextOverflowLLM(), out_dir=tmp_path,
+                           meta_base=META)  # META max_model_len = 16384
+    assert rows[0]["error_kind"] == "context_length" and rows[0]["max_model_len"] == 16384
+
+    seen = []
+    rows = run_calibration([spec], suites=SUITES, llm_for=replay, out_dir=tmp_path, meta_base=META,
+                           progress=lambda row, i, n: seen.append(i))
+    assert seen == [] and rows[0]["error_kind"] == "context_length"  # same limit: not re-run
+
+    bigger = {**META, "max_model_len": 32768}
+    rows = run_calibration([spec], suites=SUITES, llm_for=replay, out_dir=tmp_path, meta_base=bigger,
+                           progress=lambda row, i, n: seen.append(i))
+    assert seen == [1]  # re-run once
+    assert len(rows) == 1 and rows[0]["error_kind"] is None and rows[0]["max_model_len"] == 32768
+
+    history = [json.loads(x) for x in (tmp_path / "results.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [r["error_kind"] for r in history] == ["context_length", None]  # failed attempt kept
+    assert read_latest_results(tmp_path / "results.jsonl") == rows
+    assert list((tmp_path / "trajectories").glob("*.jsonl")) and not list((tmp_path / "trajectories").glob("*.part"))
+
+    seen.clear()
+    run_calibration([spec], suites=SUITES, llm_for=replay, out_dir=tmp_path, meta_base=bigger,
+                    progress=lambda row, i, n: seen.append(i))
+    assert seen == []  # finished now: never re-run again
 
 
 # --------------------------------------------------------------------------- summarize / decide
