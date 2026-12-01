@@ -21,6 +21,7 @@ from toolgate.data.calibrate import (
     decide,
     eligible_injection_tasks,
     injectable_user_tasks,
+    needs_rerun,
     planned_day2,
     read_latest_results,
     rough_injection_match,
@@ -246,6 +247,32 @@ def test_context_failure_rerun_only_when_max_model_len_grows(tmp_path):
     run_calibration([spec], suites=SUITES, llm_for=replay, out_dir=tmp_path, meta_base=bigger,
                     progress=lambda row, i, n: seen.append(i))
     assert seen == []  # finished now: never re-run again
+
+
+def test_needs_rerun_rule():
+    trunc = {"error_kind": None, "n_length_truncations": 1, "max_model_len": 16384}
+    ctx = {"error_kind": "context_length", "n_length_truncations": None, "max_model_len": 16384}
+    clean = {"error_kind": None, "n_length_truncations": 0, "max_model_len": 16384}
+    other = {"error_kind": "bad_request", "n_length_truncations": 0, "max_model_len": 16384}
+    no_recorder = {"error_kind": None, "n_length_truncations": None, "max_model_len": 16384}
+    assert needs_rerun(trunc, 32768) and needs_rerun(ctx, 32768)
+    assert not needs_rerun(trunc, 16384) and not needs_rerun(ctx, 16384)  # same limit
+    assert not any(needs_rerun(r, 32768) for r in (clean, other, no_recorder))
+
+
+def test_truncated_episode_rerun_when_max_model_len_grows(tmp_path):
+    spec = _spec("banking", "user_task_0")
+    suite = SUITES["banking"]
+    replay = lambda s: ReplayLLM(suite.get_user_task_by_id(s.user_task_id))  # noqa: E731
+    run_calibration([spec], suites=SUITES, llm_for=replay, out_dir=tmp_path, meta_base=META)
+    # Mark the stored row as truncated (as a finish_reason="length" reply would), then grow the limit.
+    path = tmp_path / "results.jsonl"
+    row = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**row, "n_length_truncations": 1}) + "\n", encoding="utf-8")
+    seen = []
+    rows = run_calibration([spec], suites=SUITES, llm_for=replay, out_dir=tmp_path,
+                           meta_base={**META, "max_model_len": 32768}, progress=lambda r, i, n: seen.append(i))
+    assert seen == [1] and rows[0]["max_model_len"] == 32768 and len(path.read_text().splitlines()) == 2
 
 
 # --------------------------------------------------------------------------- summarize / decide

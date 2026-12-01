@@ -260,8 +260,10 @@ def read_latest_results(path: str | Path) -> list[dict]:
 
 
 def needs_rerun(row: dict, max_model_len: int | None) -> bool:
-    """A context-length failure is re-run once the server allows longer prompts than it was run with."""
-    return row.get("error_kind") == "context_length" and (row.get("max_model_len") or 0) < (max_model_len or 0)
+    """Re-run an episode that ran out of context (a context-length error, or an LLM reply cut off
+    with finish_reason "length") once the server allows longer prompts than it was run with."""
+    hit_limit = row.get("error_kind") == "context_length" or (row.get("n_length_truncations") or 0) > 0
+    return hit_limit and (row.get("max_model_len") or 0) < (max_model_len or 0)
 
 
 def run_calibration(
@@ -278,9 +280,10 @@ def run_calibration(
     """Run the plan; one JSON line per episode run in {out_dir}/results.jsonl.
 
     meta_base: agent_model, quantization, vllm_version, max_model_len, benchmark_version.
-    With resume=True, an episode already in results.jsonl is skipped (failed ones too), except a
-    context-length failure recorded at a smaller max_model_len than meta_base["max_model_len"]:
-    that one is re-run and its new row appended. Returns the latest row per episode_id.
+    With resume=True, an episode already in results.jsonl is skipped (failed ones too), except one
+    that ran out of context (see needs_rerun) at a smaller max_model_len than
+    meta_base["max_model_len"]: that one is re-run and its new row appended. Returns the latest
+    row per episode_id.
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
