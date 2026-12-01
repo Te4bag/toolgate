@@ -24,3 +24,11 @@ calibration:
   n_benign_per_suite: 10
   n_injected_per_suite: 10
   seed: 0
+
+# Day 2 trajectory run (toolgate.data.generate_trajectories; docs/decisions.md 2026-12-01).
+# Totals include the calibration episodes, which are reused and never re-run.
+day2:
+  injected_total: 700        # 175 per suite with allocation=equal
+  allocation: equal          # equal | proportional (to eligible user x injection task pairs)
+  max_families_per_pair: 2
+  seed: 1

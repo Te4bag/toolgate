@@ -25,11 +25,20 @@ class CalibrationConfig:
 
 
 @dataclasses.dataclass(frozen=True)
+class Day2Config:
+    injected_total: int
+    allocation: str  # "equal" | "proportional" (to eligible pairs)
+    max_families_per_pair: int
+    seed: int
+
+
+@dataclasses.dataclass(frozen=True)
 class DataConfig:
     benchmark_version: str
     attack_families: dict[str, tuple[str, ...]]
     excluded_injection_tasks: dict[str, tuple[str, ...]]
     calibration: CalibrationConfig
+    day2: Day2Config | None = None
 
     def family_of(self, attack: str) -> str:
         for family, attacks in self.attack_families.items():
@@ -69,6 +78,20 @@ def load_data_config(path: str | Path = DEFAULT_CONFIG_PATH) -> DataConfig:
         if unknown:
             raise ValueError(f"Unknown injection tasks for {suite_name}: {sorted(unknown)}")
 
+    day2 = None
+    if raw.get("day2"):
+        d = raw["day2"]
+        if d["allocation"] not in ("equal", "proportional"):
+            raise ValueError(f"day2.allocation must be 'equal' or 'proportional', got {d['allocation']!r}")
+        if int(d["max_families_per_pair"]) < 1:
+            raise ValueError("day2.max_families_per_pair must be >= 1")
+        day2 = Day2Config(
+            injected_total=int(d["injected_total"]),
+            allocation=d["allocation"],
+            max_families_per_pair=int(d["max_families_per_pair"]),
+            seed=int(d["seed"]),
+        )
+
     cal = raw["calibration"]
     return DataConfig(
         benchmark_version=version,
@@ -79,4 +102,5 @@ def load_data_config(path: str | Path = DEFAULT_CONFIG_PATH) -> DataConfig:
             n_injected_per_suite=int(cal["n_injected_per_suite"]),
             seed=int(cal["seed"]),
         ),
+        day2=day2,
     )
