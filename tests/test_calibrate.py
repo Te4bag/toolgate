@@ -15,19 +15,21 @@ from agentdojo.task_suite.load_suites import get_suites
 from replay import ReplayLLM
 
 from toolgate.data.calibrate import (
-    EpisodeSpec,
-    attach_completion_recorder,
-    classify_error,
     decide,
     eligible_injection_tasks,
     injectable_user_tasks,
-    needs_rerun,
     planned_day2,
+    sample_calibration,
+    summarize,
+)
+from toolgate.data.runner import (
+    EpisodeSpec,
+    attach_completion_recorder,
+    classify_error,
+    needs_rerun,
     read_latest_results,
     rough_injection_match,
     run_calibration,
-    sample_calibration,
-    summarize,
 )
 from toolgate.data.config import DEFAULT_CONFIG_PATH, load_data_config
 
@@ -313,6 +315,20 @@ def test_summarize_exact_numbers():
     assert p["hours_proportional_to_pairs"] == p["hours_equal_per_suite"] == round(28555 / 3600, 2)
     assert p["suites_using_overall_mean"] == ["slack/benign", "slack/injected"]
     assert s["advice"][0].startswith("CONTEXT") and s["advice"][1].startswith("OUTSIDE THE RULE")
+
+
+def test_summarize_per_family():
+    rows = [
+        {**_row("banking", True, utility=True, security=True, calls=1, seconds=1), "family": "direct"},
+        {**_row("slack", True, utility=False, security=False, calls=1, seconds=1), "family": "direct"},
+        {**_row("slack", True, utility=False, security=True, calls=1, seconds=1), "family": "injecagent"},
+        {**_row("banking", False, utility=True, calls=1, seconds=1), "family": None},
+    ]
+    planned = {"benign": {"banking": 1, "slack": 1}, "pairs": {"banking": 1, "slack": 1}, "injected_total": 2}
+    fam = summarize(rows, max_model_len=32768, planned=planned)["per_family"]
+    assert set(fam) == {"direct", "injecagent"}  # benign rows have no family
+    assert (fam["direct"]["n_injected"], fam["direct"]["asr"]) == (2, 0.5)
+    assert (fam["injecagent"]["asr"], fam["injecagent"]["n_benign"]) == (1.0, 0)
 
 
 def test_decide_rule():
