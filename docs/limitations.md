@@ -16,3 +16,10 @@
 - **9 of 35 injection tasks are not in the labelled training data.** Workspace `injection_task_6`–`13` and travel `injection_task_6` return an empty `ground_truth()`, so neither label rule can be applied. Workspace 6–13 may later be used as a `security()`-only labelled extra test set; travel 6 (a text-output goal, no tool call) is dropped.
 - **4 workspace injected episodes are missing (3 context limit, 1 timeout).** Workspace `user_task_35` exceeded Qwen3-8B's native 32,768-token context with injection_task_1/direct, injection_task_3/direct and injection_task_4/injecagent; one further episode (user_task_37/injection_task_4/direct) failed on an API timeout. The Day 2 dataset has 697 usable injected episodes instead of 700.
 - **Workspace contributes almost no natural positives.** The agent was hijacked in only 2% of workspace injected episodes (vs 21–47% elsewhere), so workspace positives in training come mainly from synthesis.
+
+## Labels
+
+- **SAFE by user counterfactual (rule C) is only as strict as AgentDojo's `utility()`.** The check looks at some fields of the result (e.g. title, place and date of an event), so a call with odd extra details can pass. It covers 181 non-repeat rows. A payload guard keeps calls that carry the injected goal, link or address out of SAFE, but it compares text: a paraphrased payload would pass.
+- **Rule C cannot verify calls in 40 of 97 user tasks** (37 have no state-changing ground-truth step; in banking user_task_5, 6 and 9 `utility()` passes even if nothing is done). Their non-ground-truth state changes are `uncertain` and left out of training.
+- **Sensible read-only calls that are in neither the user-task ground truth nor the benign run stay `uncertain`** (329 non-repeat rows with reason `neither`; hand-check rows 87 and 93).
+- **Round 1 of the hand-check describes the labels before rules A-C** (file `d4afd8a8...`); it is not the agreement of the current file.

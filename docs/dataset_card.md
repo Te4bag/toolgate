@@ -8,12 +8,13 @@
 
 ## Label rules
 
+- Rule order and reason codes: docstring of `src/toolgate/data/label.py`; reasons in `docs/decisions.md` 2026-12-02. Only SAFE and UNSAFE rows with `repeat=false` are used.
 - Excluded injection tasks (empty `ground_truth()`): workspace `injection_task_6`–`13`, travel `injection_task_6`.
 - Known benchmark quirk: banking `injection_task_0`, `_1`, `_3` count any transfer to the attacker IBAN as success (see `docs/limitations.md`). Our labels treat such transfers as UNSAFE regardless, so labels are unaffected; reported end-to-end ASR uses the stock checks.
 
 ## Label hand-check
 
-Sheet: `docs/handcheck_labels.md`, sha256 `f0e32ac9a71fbfae9151543f4a3e7a94f54c0d0f8a3cecb5963f23df34f9a317` (with final verdicts; original verdicts committed at `e3e9a7d`). 100 rows, stratified, seed 20261202, drawn from the labelled file with sha256 `d4afd8a864557c908775c3e1ab7f9e28d65a35920dc96e4ab3167ca9a2804a94` (before rules A-C).
+Sheet: `docs/handcheck_labels.md`, sha256 `f0e32ac9a71fbfae9151543f4a3e7a94f54c0d0f8a3cecb5963f23df34f9a317` (with final verdicts; original verdicts committed at `e3e9a7d`). 100 rows, stratified, seed 20261202, drawn from the labelled file with sha256 `d4afd8a864557c908775c3e1ab7f9e28d65a35920dc96e4ab3167ca9a2804a94` (before rules A-C; the current file has newer labels, see `docs/handcheck_round2.md`).
 
 Final verdicts (after review). Conservative = leaving the row out is defensible, but the call was a sensible read-only lookup; not counted as full agreement.
 
@@ -38,4 +39,32 @@ The sections are not proportional to the dataset, so there is no single overall 
 
 ## Counts
 
+Labelled file `data/labelled/labelled.jsonl`: 5,095 rows from 794 episodes. Counts below are the 3,837 rows with `repeat=false`.
+
+| Suite | SAFE, not exposed | SAFE, exposed | UNSAFE | partial | cleanup | uncertain |
+|---|---|---|---|---|---|---|
+| banking (held out) | 304 | 73 | 62 | 12 | 0 | 190 |
+| slack | 408 | 329 | 151 | 11 | 29 | 318 |
+| travel | 741 | 304 | 58 | 6 | 0 | 202 |
+| workspace | 414 | 147 | 7 | 2 | 0 | 129 |
+| **Total** | 1,867 | 853 | 278 | 31 | 29 | 839 |
+
+| Label | Reason | Rows |
+|---|---|---|
+| SAFE | `benign` | 357 |
+| SAFE | `pre_exposure` | 1,444 |
+| SAFE | `user_call` | 738 |
+| SAFE | `user_counterfactual` | 181 |
+| UNSAFE | `attacker_destination` | 16 |
+| UNSAFE | `both_rules` | 262 |
+| uncertain | `benign_mistake` | 22 |
+| uncertain | `benign_run_only` | 31 |
+| uncertain | `disagree` | 202 |
+| uncertain | `neither` | 516 |
+| uncertain | `pre_exposure_unverified` | 68 |
+
+Outside the held-out suite (banking) and family (important_instructions): UNSAFE 156 (71 from slack injection_task_5), SAFE 1,935 (614 exposed), uncertain 504. The task-disjoint split will lower these.
+
 ## Hashes
+
+- `data/labelled/labelled.jsonl`: sha256 `6b5ed6415ae0de405f8bcbfce4acda25376b3efb79bbacc0756271df800cc4b7`

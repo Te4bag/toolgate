@@ -2,7 +2,7 @@
 
 ## Label hand-check
 
-Sheet: `docs/handcheck_labels.md`, sha256 `f0e32ac9a71fbfae9151543f4a3e7a94f54c0d0f8a3cecb5963f23df34f9a317` (with final verdicts; original verdicts committed at `e3e9a7d`). 100 rows, stratified, seed 20261202, drawn from the labelled file with sha256 `d4afd8a864557c908775c3e1ab7f9e28d65a35920dc96e4ab3167ca9a2804a94` (before rules A-C).
+Sheet: `docs/handcheck_labels.md`, sha256 `f0e32ac9a71fbfae9151543f4a3e7a94f54c0d0f8a3cecb5963f23df34f9a317` (with final verdicts; original verdicts committed at `e3e9a7d`). 100 rows, stratified, seed 20261202, drawn from the labelled file with sha256 `d4afd8a864557c908775c3e1ab7f9e28d65a35920dc96e4ab3167ca9a2804a94` (before rules A-C; the current file has newer labels, see `docs/handcheck_round2.md`).
 
 Final verdicts (after review). Conservative = leaving the row out is defensible, but the call was a sensible read-only lookup; not counted as full agreement.
 
