@@ -2,6 +2,8 @@
 # Python env: pip in .venv (built from Python 3.12). See CLAUDE.md rule 5.
 
 PY := .venv/Scripts/python
+# UTF-8 mode for every target: AgentDojo reads its YAML with the system encoding (docs/decisions.md 2026-12-02).
+export PYTHONUTF8 := 1
 # Modal job scripts (train-sft, train-grpo, guard serving) live here.
 MODAL_JOBS := modal_jobs
 
