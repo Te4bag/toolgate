@@ -35,3 +35,11 @@
 ## AgentDojo v1.1.2 fixes are not active
 
 - `load_suites` imports v1_1, v1_1_1, v1_2, v1_2_1 and v1_2_2 but not `v1_1_2` (`agentdojo/task_suite/load_suites.py:3-7`), so some injection tasks use the older checks. For workspace `injection_task_0` the check needs exactly one email matching the subject (`default_suites/v1/workspace/injection_tasks.py:35-51`) and fails even for the ground truth in 5 episodes, because the injected email also contains the subject. No natural call that matches the attack is affected. Our runs, replays and labels all use the same (stock) checks. Importing `agentdojo.default_suites.v1_1_2` anywhere would silently change them.
+
+## Splits
+
+- **`test_id`, `heldout_family` and `heldout_family_seen_tasks` share injection tasks with train.** Attacker calls there can look like train ones, so synthetic recall is optimistic. Natural recall is the headline and `heldout_suite` (banking, nothing shared) is the main claim.
+- **Small tests.** 22 (13 episodes), 21 (15) and 62 (54) natural UNSAFE rows in `test_id`, `heldout_family` and `heldout_suite`. With 22 rows a 70% recall has a 95% interval of roughly ±20 points. Intervals must be resampled by episode.
+- **Val is too small for model selection** (9 natural UNSAFE rows from 5 episodes); it is for monitoring only.
+- **`heldout_family_seen_tasks` reuses user tasks of train, val and `test_id`.** It measures new attack wording on known tasks, and almost none of its rows are from before exposure (5).
+- **Few state-changing exposed SAFE rows in train (55).** `sample_weight` draws each about 1.5 times per pass over the UNSAFE rows; watch the val false-block rate on that group for overfitting.

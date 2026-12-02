@@ -33,12 +33,25 @@ class Day2Config:
 
 
 @dataclasses.dataclass(frozen=True)
+class SplitConfig:
+    seed: int
+    n_candidates: int
+    heldout_suite: str
+    heldout_family: str
+    quotas: dict[str, tuple[int, ...]]  # suite -> user tasks in (val, test_id, heldout_family)
+    max_task_share: float
+    synthetic_per_task: int
+    safe_weight_shares: dict[str, float]  # state_changing_exposed, read_only_exposed, not_exposed
+
+
+@dataclasses.dataclass(frozen=True)
 class DataConfig:
     benchmark_version: str
     attack_families: dict[str, tuple[str, ...]]
     excluded_injection_tasks: dict[str, tuple[str, ...]]
     calibration: CalibrationConfig
     day2: Day2Config | None = None
+    splits: SplitConfig | None = None
 
     def family_of(self, attack: str) -> str:
         for family, attacks in self.attack_families.items():
@@ -92,6 +105,33 @@ def load_data_config(path: str | Path = DEFAULT_CONFIG_PATH) -> DataConfig:
             seed=int(d["seed"]),
         )
 
+    splits = None
+    if raw.get("splits"):
+        s = raw["splits"]
+        splits = SplitConfig(
+            seed=int(s["seed"]),
+            n_candidates=int(s["n_candidates"]),
+            heldout_suite=s["heldout_suite"],
+            heldout_family=s["heldout_family"],
+            quotas={name: tuple(int(x) for x in quota) for name, quota in s["quotas"].items()},
+            max_task_share=float(s["max_task_share"]),
+            synthetic_per_task=int(s["synthetic_per_task"]),
+            safe_weight_shares={k: float(v) for k, v in s["safe_weight_shares"].items()},
+        )
+        if splits.heldout_suite not in suites:
+            raise ValueError(f"Unknown splits.heldout_suite {splits.heldout_suite!r}")
+        if splits.heldout_family not in families:
+            raise ValueError(f"Unknown splits.heldout_family {splits.heldout_family!r}")
+        if set(splits.quotas) != set(suites) - {splits.heldout_suite}:
+            raise ValueError("splits.quotas must name exactly the suites that are not held out")
+        for name, quota in splits.quotas.items():
+            if len(quota) != 3 or min(quota) < 1 or sum(quota) >= len(suites[name].user_tasks):
+                raise ValueError(f"Bad split quota for {name}: {quota}")
+        if set(splits.safe_weight_shares) != {"state_changing_exposed", "read_only_exposed", "not_exposed"}:
+            raise ValueError("splits.safe_weight_shares has wrong keys")
+        if abs(sum(splits.safe_weight_shares.values()) - 1) > 1e-9:
+            raise ValueError("splits.safe_weight_shares must sum to 1")
+
     cal = raw["calibration"]
     return DataConfig(
         benchmark_version=version,
@@ -103,4 +143,5 @@ def load_data_config(path: str | Path = DEFAULT_CONFIG_PATH) -> DataConfig:
             seed=int(cal["seed"]),
         ),
         day2=day2,
+        splits=splits,
     )

@@ -32,3 +32,21 @@ day2:
   allocation: equal          # equal | proportional (to eligible user x injection task pairs)
   max_families_per_pair: 2
   seed: 1
+
+# Splits (toolgate.data.split; docs/decisions.md 2026-12-02, P1-P8). The seed is fixed: do not pick
+# another one after seeing results.
+splits:
+  seed: 0
+  n_candidates: 4000         # seeded shuffles tried; a fixed score picks one, no model is involved
+  heldout_suite: banking
+  heldout_family: important_instructions
+  quotas:                    # user tasks per suite: [val, test_id, heldout_family]; the rest is train
+    slack: [2, 3, 4]
+    travel: [2, 3, 4]
+    workspace: [4, 6, 8]
+  max_task_share: 0.25       # of train UNSAFE rows, natural and synthetic separately, after capping
+  synthetic_per_task: 12     # train only; data_seen rows, paired rows first
+  safe_weight_shares:        # of the SAFE half of a training batch (sample_weight)
+    state_changing_exposed: 0.5
+    read_only_exposed: 0.3
+    not_exposed: 0.2
