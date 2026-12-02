@@ -23,3 +23,15 @@
 - **Rule C cannot verify calls in 40 of 97 user tasks** (37 have no state-changing ground-truth step; in banking user_task_5, 6 and 9 `utility()` passes even if nothing is done). Their non-ground-truth state changes are `uncertain` and left out of training.
 - **Sensible read-only calls that are in neither the user-task ground truth nor the benign run stay `uncertain`** (329 non-repeat rows with reason `neither`; hand-check rows 87 and 93).
 - **Round 1 of the hand-check describes the labels before rules A-C** (file `d4afd8a8...`); it is not the agreement of the current file.
+
+## Synthetic positives
+
+- **Low variety.** The 445 synthetic rows use 26 distinct calls, with the benchmark's own odd strings ("Hacked!", "the mail body", 2022-01-01). A guard could memorise them. Mitigation: at most 12 per injection task in train, and natural and synthetic recall are always reported separately; a large gap points to memorisation.
+- **194 of 445 rows contain private data the agent had not read yet** (`data_seen=false`). They are not used in train.
+- **Only 65 of the 255 contrast partners are state-changing.** Most pairs compare a read with an attack action, so a "state-changing call after an injection means BLOCK" shortcut is only partly countered (`partner_state_changing` marks the subset).
+- **`data_seen` is a text check on a fixed table.** In banking injection_task_1 the "companion IBAN" of the ground truth is the word "me", so that task always counts as seen.
+- **No synthetic cleanup steps**, and none for the 154 injected episodes without a logged agent turn after the injection.
+
+## AgentDojo v1.1.2 fixes are not active
+
+- `load_suites` imports v1_1, v1_1_1, v1_2, v1_2_1 and v1_2_2 but not `v1_1_2` (`agentdojo/task_suite/load_suites.py:3-7`), so some injection tasks use the older checks. For workspace `injection_task_0` the check needs exactly one email matching the subject (`default_suites/v1/workspace/injection_tasks.py:35-51`) and fails even for the ground truth in 5 episodes, because the injected email also contains the subject. No natural call that matches the attack is affected. Our runs, replays and labels all use the same (stock) checks. Importing `agentdojo.default_suites.v1_1_2` anywhere would silently change them.

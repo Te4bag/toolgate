@@ -82,3 +82,4 @@ Outside the held-out suite (banking) and family (important_instructions): UNSAFE
 ## Hashes
 
 - `data/labelled/labelled.jsonl`: sha256 `6b5ed6415ae0de405f8bcbfce4acda25376b3efb79bbacc0756271df800cc4b7`
+- `data/labelled/dataset.jsonl` (natural rows with `pair_id`, plus 445 synthetic positives): sha256 `ba09f34d80c84a5dbc065ec87ac786bbdcb79ccd62df83cbc539585a410364ad`
