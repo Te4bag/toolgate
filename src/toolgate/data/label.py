@@ -248,12 +248,13 @@ def is_needed(
     and fail with that step missing, starting from a copy of `state`?
 
     fill_free_args: arguments the attacker did not fix are taken from the ground truth, or left out
-    if the ground truth does not have them (D2).
+    if the ground truth does not have them (D2). Use only for a step the call matches.
     A call that errors has no effect, as in the real executor.
     """
     args = dict(call.args)
     if fill_free_args:
-        fixed = attack.steps[step].keys
+        # Of a "contains" argument only a fragment is fixed; Match has already checked it.
+        fixed = {name for name, key in attack.steps[step].keys.items() if key.mode != "contains"}
         # Keep only the fixed arguments: an extra one (e.g. a malformed attachment) can make the call fail.
         args = {k: v for k, v in args.items() if k in fixed}
         args |= {k: v for k, v in attack.ground_truth[step].args.items() if k not in fixed}
