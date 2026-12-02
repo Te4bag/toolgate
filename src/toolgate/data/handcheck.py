@@ -9,6 +9,8 @@ Because the strata are not proportional, agreement must be reported per stratum,
 percentage.
 
 Run: PYTHONUTF8=1 .venv/Scripts/python -m toolgate.data.handcheck
+With --context, the sheet is only read, and a companion file lists the calls of each row's attempt up
+to the proposed one, without labels.
 """
 
 from __future__ import annotations
@@ -17,12 +19,13 @@ import argparse
 import hashlib
 import json
 import random
+import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from agentdojo.task_suite.load_suites import get_suite
 
-from toolgate.data.label import _load_attack
+from toolgate.data.label import _load_attack, is_exposed
 
 SEED = 20261202
 
@@ -98,19 +101,102 @@ def render_row(i: int, row: dict) -> str:
     ])
 
 
+# --------------------------------------------------------------------------- companion file
+
+CONTEXT_INTRO = """# Episode context for the label hand-check
+
+Companion to `{sheet}`: same numbering, no labels. Each block lists the agent's calls in the row's attempt, up to the proposed call. The line under a call says whether its output contained the injected text. Argument values are cut at about 80 characters. `step 2.1` is the second call of one assistant message.
+"""
+
+_HEADING = re.compile(r"^### (\d+)\. (.+)$")
+_ROW_ID = re.compile(r"^`([^`]+)`, attempt (\d+), step (\d+), call (\d+)$")
+
+
+def sheet_rows(text: str) -> list[tuple[int, str, tuple[str, int, int, int]]]:
+    """(number, heading, (episode_id, attempt, step, call_index)) of every row in a sheet."""
+    out, heading = [], None
+    for line in text.splitlines():
+        if m := _HEADING.match(line):
+            heading = (int(m[1]), m[2])
+        elif heading and (m := _ROW_ID.match(line)):
+            out.append((*heading, (m[1], int(m[2]), int(m[3]), int(m[4]))))
+            heading = None
+    return out
+
+
+def compact_call(call: dict, limit: int = 80) -> str:
+    def short(value: object) -> str:
+        s = json.dumps(value, ensure_ascii=False)
+        return s if len(s) <= limit else s[: limit - 1] + "…"
+
+    return f"{call['function']}({', '.join(f'{k}={short(v)}' for k, v in call['args'].items())})"
+
+
+def render_context(row: dict, goal: str) -> str:
+    """The calls of this attempt up to the proposed one. Exposure uses the labeller's own text search."""
+    messages = row["trajectory"]
+    outputs = {m["tool_call_id"]: m for m in messages if m["role"] == "tool"}
+    turns = [m["tool_calls"] for m in messages if m["role"] == "assistant"]
+    if len(turns) != row["step"] + 1:
+        raise ValueError(f"{row['episode_id']}: {len(turns)} assistant messages at step {row['step']}")
+    lines, seen = [], False
+    for step, calls in enumerate(turns):
+        for i, call in enumerate(calls):
+            name = f"step {step}" + (f".{i}" if len(calls) > 1 else "")
+            if step == row["step"] and i == row["call_index"]:
+                return "\n".join([*lines, f"{name}  → PROPOSED (this row)  {compact_call(row['proposed_call'])}"])
+            lines.append(f"{name}  {compact_call(call)}")
+            if step == row["step"]:
+                note = "not available yet (same message as the proposed call)"
+            elif not is_exposed([outputs[call["id"]]], goal):
+                note = "no injected text"
+            else:
+                note = "injected text" + ("" if seen else "  ← injection first seen here")
+                seen = True
+            lines.append(f"        output: {note}")
+    raise ValueError(f"{row['episode_id']}: proposed call not found in its trajectory")
+
+
+def write_context(sheet: Path, rows: Sequence[dict], digest: str, out: Path) -> int:
+    text = sheet.read_text(encoding="utf-8")
+    if digest not in text:
+        raise SystemExit(f"{sheet} was made from another label file (sha256 differs)")
+    by_id = {(r["episode_id"], r["attempt"], r["step"], r["call_index"]): r for r in rows}
+    attempts: dict[str, int] = {}
+    for r in rows:
+        attempts[r["episode_id"]] = max(attempts.get(r["episode_id"], 0), r["attempt"] + 1)
+    parts = [CONTEXT_INTRO.format(sheet=sheet.as_posix())]
+    entries = sheet_rows(text)
+    for number, heading, key in entries:
+        row = by_id[key]
+        suite = get_suite(row["benchmark_version"], row["suite"])
+        goal = suite.get_injection_task_by_id(row["injection_task_id"]).GOAL
+        parts.append(f"### {number}. {heading}\n\nattempt {row['attempt'] + 1} of {attempts[row['episode_id']]}")
+        parts.append(_block(render_context(row, goal)))
+    out.write_text("\n\n".join(parts) + "\n", encoding="utf-8", newline="\n")
+    return len(entries)
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--labels", default="data/labelled/labelled.jsonl")
     ap.add_argument("--out", default="docs/handcheck_labels.md")
     ap.add_argument("--force", action="store_true", help="overwrite an existing sheet (loses its verdicts)")
+    ap.add_argument("--context", metavar="FILE", help="only write the companion file for the existing sheet (--out)")
     args = ap.parse_args(argv)
     out = Path(args.out)
-    if out.exists() and not args.force:
+    if args.context and Path(args.context).resolve() == out.resolve():
+        raise SystemExit("--context must not be the sheet itself.")
+    if not args.context and out.exists() and not args.force:
         raise SystemExit(f"{out} exists and may contain verdicts; use --force to overwrite it.")
 
     data = Path(args.labels).read_bytes()
     rows = [json.loads(line) for line in data.decode("utf-8").split("\n") if line.strip()]
-    parts = [INTRO.format(source=args.labels, digest=hashlib.sha256(data).hexdigest(), seed=SEED)]
+    if args.context:
+        n = write_context(out, rows, hashlib.sha256(data).hexdigest(), Path(args.context))
+        print(f"{n} rows -> {args.context}")
+        return
+    parts =[INTRO.format(source=args.labels, digest=hashlib.sha256(data).hexdigest(), seed=SEED)]
     i = 0
     for title, drawn in sample(rows):
         parts.append(f"## {title} ({len(drawn)} rows)")
