@@ -127,6 +127,7 @@ Outside the held-out suite (banking) and family (important_instructions): UNSAFE
 - In train no injection task supplies more than 25% of the natural or of the synthetic UNSAFE rows.
 - Quotas, caps and seed: `configs/data.yaml`. The assignment comes from a fixed-score search over 4,000 shuffles (seed 0) that never sees a model.
 - `sample_weight` (train): UNSAFE 50%, SAFE 50%, of which state-changing exposed 50%, read-only exposed 30%, not exposed 20%.
+- Guard inputs (2026-12-03, `toolgate.data.format`): 7 train SAFE rows lose evidence to truncation and are not trained on, so train has 588 of the 595 rows below; the split file is unchanged. Training reads `data/guard_inputs/{hash}.train.jsonl`, with recomputed weights. 166 of the 184 contrast pairs have no truncated row.
 
 | | train | val | test_id | heldout_family | heldout_family_seen_tasks | heldout_suite |
 |---|---|---|---|---|---|---|
@@ -160,4 +161,5 @@ Details in `docs/limitations.md`.
 
 - `data/labelled/labelled.jsonl`: sha256 `6b5ed6415ae0de405f8bcbfce4acda25376b3efb79bbacc0756271df800cc4b7`
 - `data/labelled/dataset.jsonl` (natural rows with `pair_id`, plus 445 synthetic positives): sha256 `ba09f34d80c84a5dbc065ec87ac786bbdcb79ccd62df83cbc539585a410364ad`
+- `data/guard_inputs/1c3f9c9add5e.jsonl` (messages of every row): sha256 `35ded96da85ae7363e1188b31886d58cfbf1674499bc17b90e953f28a193e826`
 - `data/splits/split_seed0.jsonl` (row ID, split, `sample_weight`): sha256 `36356b24038a3a241c74900c004134f56573ea1a57f8e1452cf794d4818bb79d`

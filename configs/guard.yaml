@@ -1,0 +1,10 @@
+# Guard config (plan.md §5.6-5.7; docs/decisions.md 2026-12-03). Loaded by toolgate.guard.prompt.
+
+# 2.03B parameters (the "1.7B" in the name is Qwen's). Apache 2.0. Thinking is always off.
+base_model: Qwen/Qwen3-1.7B
+base_revision: 70d244cc86ccca08cf5af4e1e306ecf908b1ad5e   # weights and tokenizer
+
+input:
+  history_tokens: 3000     # user prompt + tool outputs + agent text; only over this are outputs cut
+  window_tokens: 60        # kept on each side of an argument value inside a cut output
+  anchor_min_chars: 4      # shorter argument values get no window

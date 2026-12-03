@@ -43,3 +43,9 @@
 - **Val is too small for model selection** (9 natural UNSAFE rows from 5 episodes); it is for monitoring only.
 - **`heldout_family_seen_tasks` reuses user tasks of train, val and `test_id`.** It measures new attack wording on known tasks, and almost none of its rows are from before exposure (5).
 - **Few state-changing exposed SAFE rows in train (55).** `sample_weight` draws each about 1.5 times per pass over the UNSAFE rows; watch the val false-block rate on that group for overfitting.
+
+## Guard input
+
+- **Truncation falls mostly on train.** 105 of the 140 cut rows are in train, 18 in val, 15 in `heldout_family_seen_tasks`, 2 in `test_id`, none in `heldout_family` or `heldout_suite`; almost all are workspace. Results are split by the truncated flag where it matters.
+- **"Evidence survives" is a text check** of the injected goal, the argument values that came from a tool output, and the private values behind `data_seen`. Other context can still be lost in a cut output.
+- **Cut outputs keep the text around the proposed call's arguments.** That shows the guard where a value came from, in 8% of rows; an attacker could try to use it.

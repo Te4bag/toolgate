@@ -12,7 +12,10 @@ requires-python = ">=3.11,<3.14"
 # Direct dependencies, each pinned exactly (==). Full transitive pins: requirements.lock.
 dependencies = [
     "agentdojo==0.1.35",
+    "openai==3.60.0",
+    "python-dotenv==1.2.4",
     "PyYAML==6.0.4",
+    "tokenizers==0.23.3",
 ]
 
 [project.optional-dependencies]
