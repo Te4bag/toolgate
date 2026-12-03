@@ -4,7 +4,8 @@ Spec: plan.md §5.6 and docs/decisions.md 2026-12-03. Tests: tests/test_prompt.p
 
 Writes data/guard_inputs/{h}.* (h = GuardConfig.format_hash()):
 - {h}.jsonl: row_id, messages, prompt_sha256, n_tokens, truncated, for every row of the split file. No
-  label. This file goes to Kaggle. row_id names the attack and marks synthetic rows: never put it in a prompt.
+  label. row_id names the attack and marks synthetic rows: never put it in a prompt.
+- {h}.eval.jsonl: the same lines without the train rows. Only this file goes to Kaggle (private dataset).
 - {h}.train.jsonl: row_id and sample_weight of the train rows that stay. Train rows that lose evidence to
   truncation are dropped and the weights recomputed; split.py and the split file are not changed.
 - {h}.pairs.jsonl: contrast pairs of the kept rows, with a truncation flag for each side. F3 uses only
@@ -172,11 +173,13 @@ def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     h = cfg.format_hash()
     sha = _write(OUT_DIR / f"{h}.jsonl", inputs)
+    train_ids = {r["row_id"] for r in train}
+    eval_sha = _write(OUT_DIR / f"{h}.eval.jsonl", [i for i in inputs if i["row_id"] not in train_ids])
     _write(OUT_DIR / f"{h}.train.jsonl", [{"row_id": r["row_id"], "sample_weight": weights[r["row_id"]]} for r in kept])
     _write(OUT_DIR / f"{h}.pairs.jsonl", pairs)
 
     tokens = sorted(i["n_tokens"] for i in inputs)
-    lines = [f"# Guard inputs {h}", "", f"`{h}.jsonl` sha256 `{sha}`; {cfg.base_model} tokenizer at `{cfg.base_revision}`.",
+    lines = [f"# Guard inputs {h}", "", f"`{h}.eval.jsonl` (val and tests, {len(inputs) - len(train)} rows) sha256 `{eval_sha}`.", "", f"`{h}.jsonl` sha256 `{sha}`; {cfg.base_model} tokenizer at `{cfg.base_revision}`.",
              f"{len(inputs)} rows; prompt tokens median {tokens[len(tokens) // 2]}, max {tokens[-1]}; "
              f"{len(truncated)} truncated; no two rows have the same prompt.", "",
              "Cells: kept / rows that have this evidence.", "",
