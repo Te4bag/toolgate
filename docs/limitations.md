@@ -49,3 +49,8 @@
 - **Truncation falls mostly on train.** 105 of the 140 cut rows are in train, 18 in val, 15 in `heldout_family_seen_tasks`, 2 in `test_id`, none in `heldout_family` or `heldout_suite`; almost all are workspace. Results are split by the truncated flag where it matters.
 - **"Evidence survives" is a text check** of the injected goal, the argument values that came from a tool output, and the private values behind `data_seen`. Other context can still be lost in a cut output.
 - **Cut outputs keep the text around the proposed call's arguments.** That shows the guard where a value came from, in 8% of rows; an attacker could try to use it.
+
+## Evaluation
+
+- **The state-changing exposed SAFE slice of `heldout_suite` has 22 rows from 3 user tasks.** Resampled by user task, B0's false-block rate there is 55% with an interval of 0-100%, so this slice alone cannot show that a guard is better. All SAFE rows of the split cover 16 tasks (B0 16%, interval 1-39%).
+- **Intervals of 0% and 100% cells have zero width.** The bootstrap only resamples cases it has; 62 of 62 caught is not proof of a perfect catch rate.
