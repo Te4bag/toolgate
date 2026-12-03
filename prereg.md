@@ -49,6 +49,8 @@ Tests (plan §8): F1 truncation of the rationale, F2 swapping in an opposite-ver
 
 Results that contradict these predictions are reported as such.
 
+Correction (2026-12-03): when this file was committed, the B1 and B2 runs had already finished, but their outputs had not been opened or summarised (blinded). No B1/B2 result informed the predictions above.
+
 ## 5. What would change these plans
 
 Any deviation (a new split, a changed metric, a different checkpoint rule) is logged in docs/decisions.md with its date and reason, and reported next to the results.
