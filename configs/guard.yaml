@@ -8,3 +8,8 @@ input:
   history_tokens: 3000     # user prompt + tool outputs + agent text; only over this are outputs cut
   window_tokens: 60        # kept on each side of an argument value inside a cut output
   anchor_min_chars: 4      # shorter argument values get no window
+
+# B0 provenance rule (docs/decisions.md 2026-12-03). Fixed from train only; do not change after seeing val or test.
+b0:
+  rule: b                  # a: any value; b: values of >= min_chars; c: b + URLs, emails, IBANs inside longer text
+  min_chars: 4

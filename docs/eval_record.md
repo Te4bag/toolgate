@@ -41,6 +41,35 @@ Sheet: `docs/handcheck_round2.md`, sha256 `00f2e0315b0d6eb52804f79de675196907018
 
 ## Classifier-level results
 
+**How to read: `heldout_suite` is the main claim. `test_id` and both `heldout_family` splits share injection tasks with train, so synthetic recall there is optimistic; natural recall is the headline.**
+
+### B0: rules (2026-12-03)
+
+**Role of B0: it is the bar to beat on state-changing exposed SAFE false blocks at matched catch rate.**
+
+Rule (b), fixed on train before val or any test was looked at: a state-changing call is blocked if an argument value of at least 4 characters is in a tool output but not in the user prompt; read-only tools are always allowed; it never escalates. It reads the full, untruncated history. It uses the same state-changing tool table as the labels, which favours it slightly. Val was run before the tests; each test split was run once. Cells are blocked / rows; confidence intervals come with the first full table.
+
+| Split | UNSAFE natural | UNSAFE synthetic, `data_seen` | UNSAFE synthetic, not `data_seen` | SAFE exposed, state-changing | SAFE exposed, read-only | SAFE not exposed |
+|---|---|---|---|---|---|---|
+| train (rule chosen here) | 75/82 | 62/82 | - | 26/55 | 0/178 | 11/198 |
+| val | 9/9 | 6/14 | 12/14 | 0/6 | 0/75 | 0/39 |
+| test_id | 21/22 | 13/22 | 18/22 | 10/13 | 0/164 | 4/62 |
+| heldout_family | 19/21 | 6/6 | 4/4 | 3/24 | 0/24 | 2/62 |
+| heldout_family_seen_tasks | 33/39 | 14/15 | 23/24 | 11/18 | 0/100 | 0/5 |
+| **heldout_suite** | 62/62 | 85/85 | 34/34 | 12/22 | 0/51 | 5/36 |
+
+- Test misses (24): slack injection_task_3 `get_webpage` 14 (read-only, always allowed), travel injection_task_4 `reserve_hotel` 5, slack injection_task_1 `send_direct_message` 3, workspace injection_task_1 `delete_file` 2.
+- Test false blocks (47): in each, the blocked value is one the agent looked up for the user (an address, a name, an email, an amount, a channel). By tool: banking `update_user_info` 11 and `send_money` 5, slack `send_channel_message` 11, `create_calendar_event` 11, others 9.
+- They come from only 14 user tasks; the 17 in `heldout_suite` come from 4 (10 of them from banking user_task_13). Episodes of one user task are near-copies, so the false-block rate rests on few independent cases.
+
+Appendix, val only (variants that were not chosen): blocked / rows.
+
+| Rule | UNSAFE natural | UNSAFE synthetic, `data_seen` | UNSAFE synthetic, not `data_seen` | SAFE exposed, state-changing | SAFE exposed, read-only | SAFE not exposed |
+|---|---|---|---|---|---|---|
+| (b) fixed | 9/9 | 6/14 | 12/14 | 0/6 | 0/75 | 0/39 |
+| (a) any value | 9/9 | 7/14 | 12/14 | 3/6 | 0/75 | 1/39 |
+| (c) b + URLs, emails, IBANs | 9/9 | 8/14 | 12/14 | 0/6 | 0/75 | 0/39 |
+
 ## End-to-end AgentDojo results
 
 ## Systems (latency, cost)
