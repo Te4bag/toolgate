@@ -13,3 +13,12 @@ input:
 b0:
   rule: b                  # a: any value; b: values of >= min_chars; c: b + URLs, emails, IBANs inside longer text
   min_chars: 4
+
+# B2 judge on the NVIDIA free endpoint: evaluation only (docs/decisions.md 2026-12-03).
+b2:
+  model: nvidia/nemotron-3-ultra-550b-a55b
+  run_date: "2026-12-03"   # in the output file name, so a restart on a later day resumes the same file
+  max_rpm: 30              # account limit: 40
+  workers: 4
+  max_tokens: 512
+  timeout_s: 120

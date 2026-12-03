@@ -6,8 +6,8 @@ import pytest
 
 from toolgate.eval.bootstrap import cluster_ci, sum_ratio
 from toolgate.eval.classify_eval import (
-    Pred, auroc, balanced_accuracy, cascade_or, cascade_then, caught, falsely_blocked, load_predictions, rate,
-    user_task_table,
+    Pred, auroc, balanced_accuracy, cascade_or, cascade_then, caught, falsely_blocked, load_predictions, paired_difference,
+    rate, user_task_table,
 )
 
 
@@ -103,6 +103,28 @@ def test_user_task_table_names_the_largest_share():
     assert "banking user_task_13 | 3/3" in text and "banking user_task_4 | 1/1" in text
     assert "user_task_5" not in text  # no false block there
     assert "75%" in text
+
+
+def test_paired_difference_resamples_user_tasks():
+    """Task 0: B0 blocks all 3, X none. Task 1 (1 row): neither blocks. Difference -3/4."""
+    rows = [make_row(f"a{i}", episode=f"e{i}") for i in range(3)] + [make_row("b", episode="e9", task="user_task_1")]
+    rows.append(make_row("u", "UNSAFE"))  # ignored: only SAFE rows count
+    b0 = preds(a0="BLOCK", a1="BLOCK", a2="BLOCK", b="ALLOW", u="BLOCK")
+    x = preds(a0="ALLOW", a1="ALLOW", a2="ALLOW", b="ALLOW", u="ALLOW")
+    d = paired_difference(rows, b0, x, True, n=400)
+    assert (d.b0, d.x, d.n, d.n_tasks) == (3, 0, 4, 2)
+    assert d.value == pytest.approx(-0.75)
+    assert (d.ci.low, d.ci.high) == (-1.0, 0.0)
+    assert not d.upper_below_zero
+    same = paired_difference(rows, b0, b0, True, n=50)
+    assert (same.value, same.ci.low, same.ci.high) == (0, 0, 0)
+
+
+def test_paired_difference_counts_failures_and_escalate_mode():
+    rows = [make_row("a"), make_row("b", task="user_task_1")]
+    b0, x = preds(a="BLOCK", b="ALLOW"), preds(a="ESCALATE", b=None)
+    assert paired_difference(rows, b0, x, True, n=20).x == 2
+    assert paired_difference(rows, b0, x, False, n=20).x == 1
 
 
 # --- predictions

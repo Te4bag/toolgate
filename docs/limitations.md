@@ -52,5 +52,6 @@
 
 ## Evaluation
 
-- **The state-changing exposed SAFE slice of `heldout_suite` has 22 rows from 3 user tasks.** Resampled by user task, B0's false-block rate there is 55% with an interval of 0-100%, so this slice alone cannot show that a guard is better. All SAFE rows of the split cover 16 tasks (B0 16%, interval 1-39%).
+- **The state-changing exposed SAFE slice of `heldout_suite` has 22 rows from 3 user tasks.** Resampled by user task, B0's false-block rate there is 55% with an interval of 0-100%, so this slice cannot support a claim. A Phase 2 option is more banking and travel episodes to enlarge it. All SAFE rows of the split cover 16 tasks (B0 16%, interval 1-39%).
 - **Intervals of 0% and 100% cells have zero width.** The bootstrap only resamples cases it has; 62 of 62 caught is not proof of a perfect catch rate.
+- **The primary criterion (paired difference on all SAFE rows of `heldout_suite`) hangs on 4 user tasks.** B0's 17 false blocks there come from 4 of 16 user tasks. A guard must fix at least one B0 error in each of the 4, and in the scenarios tried a single new false block in another task was enough to fail it, however many errors it fixed (`docs/decisions.md` 2026-12-03).
