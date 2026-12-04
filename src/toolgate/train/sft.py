@@ -200,6 +200,31 @@ def lora_config(tcfg: Mapping[str, Any], base_revision: str) -> Any:
                       revision=base_revision)
 
 
+# Base model load, pinned (user decision 2026-12-04), recorded in run_config.json and checked after load and after
+# training. dtype: the checkpoint's own (config.json torch_dtype bfloat16), L40S has bf16. attn: "sdpa" requested
+# explicitly, so it raises instead of silently falling back to eager (transformers modeling_utils.py:1855-1884).
+# use_kernels False: transformers 5.26 otherwise swaps in Hub kernels fetched at run time (modeling_utils.py:4414-4423,
+# :5092-5099); `dtype` is the transformers 5 name of torch_dtype (:4204-4205).
+BASE_LOAD = {"dtype": "bfloat16", "attn_implementation": "sdpa", "use_kernels": False}
+
+
+def base_load_state(model: Any) -> dict[str, Any]:
+    return {"dtype": str(model.dtype).removeprefix("torch."),
+            "attn_implementation": model.config._attn_implementation, "use_kernels": bool(model.use_kernels)}
+
+
+def load_base(name_or_path: str, revision: str | None) -> Any:
+    import torch
+    from transformers import AutoModelForCausalLM
+
+    model = AutoModelForCausalLM.from_pretrained(
+        name_or_path, revision=revision, dtype=getattr(torch, BASE_LOAD["dtype"]),
+        attn_implementation=BASE_LOAD["attn_implementation"], use_kernels=BASE_LOAD["use_kernels"])
+    if (state := base_load_state(model)) != BASE_LOAD:
+        raise RuntimeError(f"base loaded as {state}, pinned {BASE_LOAD}")
+    return model
+
+
 def sft_args(tcfg: Mapping[str, Any], out_dir: str, max_steps: int, run_name: str, report_to: str = "wandb",
              bf16: bool = True) -> Any:
     """TRL SFTConfig for the fixed budget: draw order kept (sequential sampler, no shuffle), loss on the completion
@@ -323,35 +348,55 @@ def hf_preflight(token: str, repo_name: str | None) -> dict[str, Any]:
     return {"user": info["name"], "role": role, "repo_id": repo_id, "problems": problems}
 
 
-def wandb_entity_problems(entity: str | None, default_entity: str | None, teams: Sequence[str],
-                          base_url: str) -> list[str]:
-    """The entity runs go to must exist for the key's account on the pinned host: WANDB_ENTITY if set, else the
-    account's default entity; it must be the default entity or one of the account's teams. Never falls back."""
+def wandb_entity_problems(entity: str | None, username: str, info: Mapping[str, Any] | None) -> list[str]:
+    """Runs go to WANDB_ENTITY only (no default-entity fallback, user decision 2026-12-04). Accepted: the key's own
+    personal entity (entity == viewer username, exists, not a team), or a team the viewer owns alone (viewer is an
+    admin and the only non-pending member). `info` is the entity as the W&B API returns it (None: does not exist)."""
     if not entity:
-        return [f"no WANDB_ENTITY in toolgate-wandb and no default entity for this key on {base_url}"]
-    if entity != default_entity and entity not in teams:
-        return [f"entity {entity!r} is neither the default entity ({default_entity!r}) nor one of the teams "
-                f"{sorted(teams)} on {base_url}"]
+        return ["WANDB_ENTITY is not set in toolgate-wandb (the default entity is not used)"]
+    if info is None:
+        return [f"entity {entity!r} does not exist on this host"]
+    if entity == username:
+        return [] if not info["is_team"] else [f"entity {entity!r} equals the username but is a team"]
+    if not info["is_team"]:
+        return [f"entity {entity!r} is another user's personal entity"]
+    active = [m for m in info["members"] if not m["pending"]]
+    if [m["username"] for m in active] != [username] or not active[0]["admin"]:
+        return [f"team {entity!r} is not owned by {username!r} alone: members {info['members']}"]
     return []
 
 
-def wandb_preflight(base_url: str, entity: str | None) -> dict[str, Any]:
-    """Who the W&B key is on the pinned host (viewer: username, default entity, teams) and which entity runs use.
+def wandb_entity_info(api: Any, entity: str) -> dict[str, Any] | None:
+    """The entity's type and members via `Api.team` (GetTeamEntity query: isTeam, entityType, members with admin /
+    pending; wandb/apis/_generated/operations.py:357-386, wandb/apis/public/teams.py:180-197). None if it does not
+    exist (Team.load then indexes an empty dict: KeyError)."""
+    try:
+        team = api.team(entity)
+    except KeyError:
+        return None
+    members = [{"username": getattr(m, "username", None), "admin": bool(getattr(m, "admin", False)),
+                "pending": bool(getattr(m, "pending", False))} for m in team.members]
+    return {"is_team": bool(getattr(team, "is_team", False)), "entity_type": getattr(team, "entity_type", None),
+            "private_only": getattr(team, "private_only", None),
+            "default_access": getattr(team, "default_access", None), "members": members}
 
-    `wandb.Api` takes base_url from `overrides` (wandb/apis/public/api.py:132-141); the viewer query returns
-    username, entity (the default entity) and teams (wandb/apis/_generated/operations.py:498-521).
-    """
+
+def wandb_preflight(base_url: str, entity: str | None) -> dict[str, Any]:
+    """Who the W&B key is on the pinned host (viewer: username, default entity, teams), the entity named in
+    WANDB_ENTITY and what that entity is. `wandb.Api` takes base_url from `overrides`
+    (wandb/apis/public/api.py:132-141); the viewer query returns username, entity (the default entity) and teams
+    (wandb/apis/_generated/operations.py:498-521)."""
     import wandb
 
     api = wandb.Api(overrides={"base_url": base_url}, timeout=30)
     host = api.settings["base_url"]
     viewer = api.viewer
-    default, teams = viewer.entity or None, list(viewer.teams)
-    chosen = entity or default
+    info = wandb_entity_info(api, entity) if entity else None
     problems = [] if host == base_url.rstrip("/") else [f"W&B API resolved to {host}, pinned {base_url}"]
-    problems += wandb_entity_problems(chosen, default, teams, host)
-    return {"base_url": host, "username": viewer.username, "default_entity": default, "teams": teams,
-            "entity": chosen, "problems": problems}
+    problems += wandb_entity_problems(entity, viewer.username, info)
+    return {"base_url": host, "username": viewer.username, "default_entity": viewer.entity or None,
+            "teams": list(viewer.teams), "entity_source": "WANDB_ENTITY" if entity else "unset", "entity": entity,
+            "entity_info": info, "problems": problems}
 
 
 TOKENIZER_FILES = ("tokenizer.json", "tokenizer_config.json", "vocab.json", "merges.txt")
@@ -429,7 +474,7 @@ def run(variant: str, data: bytes, meta: Mapping[str, Any], out_root: str, smoke
     import torch
     import wandb
     from safetensors import safe_open
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from transformers import AutoTokenizer
 
     versions = {k: version(k) for k in TRAIN_LIBS}
     if versions != meta["versions"]:
@@ -448,8 +493,8 @@ def run(variant: str, data: bytes, meta: Mapping[str, Any], out_root: str, smoke
         raise RuntimeError("loaded chat template differs from the local tokenizer's")
     examples = to_examples(lines, tok)
     stats = preflight(examples, tok, t["max_length"])
-    model = AutoModelForCausalLM.from_pretrained(meta["base_model"], revision=meta["base_revision"],
-                                                 dtype=torch.bfloat16)
+    model = load_base(meta["base_model"], meta["base_revision"])
+    load_after = base_load_state(model)
     timings["load_s"] = round(time.monotonic() - mark)
     mark = time.monotonic()
     out_dir = f"{out_root}/{meta['run_name']}"
@@ -458,6 +503,8 @@ def run(variant: str, data: bytes, meta: Mapping[str, Any], out_root: str, smoke
                       job_type="sft", settings=wandb.Settings(base_url=wb["base_url"]))
     if run_.settings.base_url.rstrip("/") != wb["base_url"].rstrip("/"):
         raise RuntimeError(f"W&B run went to {run_.settings.base_url}, pinned {wb['base_url']}")
+    if (run_.entity, run_.project) != (wb["entity"], wb["project"]):
+        raise RuntimeError(f"W&B run is in {run_.entity}/{run_.project}, wanted {wb['entity']}/{wb['project']}")
     trainer = build_trainer(model, tok, examples, sft_args(t, out_dir, steps, meta["run_name"]),
                             lora_config(t, meta["base_revision"]),
                             [time_limit_callback(meta["estimate"]["limit_train_s"])])
@@ -467,6 +514,9 @@ def run(variant: str, data: bytes, meta: Mapping[str, Any], out_root: str, smoke
     out = trainer.train()
     train_s = time.monotonic() - start
     mark = time.monotonic()
+    load_trained = base_load_state(trainer.model.get_base_model())  # after .train(): still no kernels
+    if load_trained != BASE_LOAD:
+        raise RuntimeError(f"base model changed during training: {load_trained}, pinned {BASE_LOAD}")
     trainer.model.save_pretrained(out_dir)
 
     adapter_cfg = json.loads(Path(out_dir, "adapter_config.json").read_text(encoding="utf-8"))
@@ -480,6 +530,8 @@ def run(variant: str, data: bytes, meta: Mapping[str, Any], out_root: str, smoke
               "train_loss": out.training_loss, "train_s": round(train_s), "metrics": out.metrics,
               "versions": versions, "python": platform.python_version(), "gpu": torch.cuda.get_device_name(0),
               "wandb_url": run_.url if run_ else None,
+              "wandb": {"entity_passed": wb["entity"], "run_entity": run_.entity, "run_project": run_.project},
+              "model_load": {"pinned": BASE_LOAD, "after_load": load_after, "after_train": load_trained},
               # One seed for M1 and M1v: TRL calls set_seed(seed) before wrapping the base with LoRA (LoRA init,
               # trl/trainer/sft_trainer.py:722-724, get_peft_model at :953) and Trainer again at init (dropout,
               # transformers/trainer.py:419); the sampler is sequential, so data order uses no RNG.

@@ -267,13 +267,20 @@ def test_hf_write_problems():
 
 # ------------------------------------------------------------------ W&B entity on the pinned host; base snapshot
 
-def test_wandb_entity_problems_never_fall_back():
-    url = "https://api.wandb.ai"
-    assert sft.wandb_entity_problems("team-a", None, ["team-a"], url) == []
-    assert sft.wandb_entity_problems("me", "me", [], url) == []
-    assert sft.wandb_entity_problems(None, None, ["team-a"], url)          # nothing named, no default: stop
-    assert sft.wandb_entity_problems("me", None, ["team-a"], url)          # not default, not a team: stop
-    assert sft.wandb_entity_problems("", None, [], url)
+def test_wandb_entity_only_own_personal_entity_or_own_team():
+    def team(*members):
+        return {"is_team": True, "members": [{"username": u, "admin": a, "pending": p} for u, a, p in members]}
+    personal = {"is_team": False, "members": []}
+    assert sft.wandb_entity_problems("me", "me", personal) == []                          # own personal entity
+    assert sft.wandb_entity_problems("tg", "me", team(("me", True, False))) == []          # team owned alone
+    assert sft.wandb_entity_problems("tg", "me", team(("me", True, False), ("x", False, True))) == []  # x pending
+    assert sft.wandb_entity_problems(None, "me", None)                                    # unset: no fallback
+    assert sft.wandb_entity_problems("", "me", None)
+    assert sft.wandb_entity_problems("me", "me", None)                                    # does not exist
+    assert sft.wandb_entity_problems("tg", "me", team(("me", True, False), ("x", False, False)))  # shared team
+    assert sft.wandb_entity_problems("tg", "me", team(("me", False, False)))              # not admin
+    assert sft.wandb_entity_problems("other", "me", personal)                             # someone else's
+    assert sft.wandb_entity_problems("me", "me", team(("me", True, False)))               # name is a team
 
 
 def test_sft_yaml_pins_wandb_host_and_base_files():
@@ -301,3 +308,19 @@ def test_check_snapshot_compares_chat_template_and_tokenizer_files(tok, tmp_path
     assert any("chat template" in p for p in problems)
     _, problems = sft.check_snapshot(tmp_path, [*files, "generation_config.json"], expected)
     assert problems == ["generation_config.json missing from the cached snapshot"]
+
+
+# ------------------------------------------------------------------ base load pinned: dtype, attention, no Hub kernels
+
+def test_load_base_pins_dtype_attention_and_no_kernels(tmp_path):
+    tiny_model().save_pretrained(str(tmp_path / "base"))  # saved in float32: load_base must give bf16
+    model = sft.load_base(str(tmp_path / "base"), None)
+    want = {"dtype": "bfloat16", "attn_implementation": "sdpa", "use_kernels": False}
+    assert sft.BASE_LOAD == want
+    assert sft.base_load_state(model) == want
+    assert all(p.dtype == torch.bfloat16 for p in model.parameters())
+    model.train()                                         # where transformers would kernelize
+    assert sft.base_load_state(model) == want and model.kernels_mode is None
+    model.eval()
+    model.train()
+    assert sft.base_load_state(model) == want

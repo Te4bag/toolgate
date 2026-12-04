@@ -41,8 +41,9 @@ image = (
     modal.Image.debian_slim(python_version="3.12")
     .pip_install(*TRAIN_PINS)
     # Base model from the cache volume only: a missing file fails at once instead of downloading on the GPU.
+    # USE_HUB_KERNELS=0: no Hub kernels even if something asks (load_base also passes use_kernels=False).
     .env({"HF_HUB_DISABLE_TELEMETRY": "1", "TOKENIZERS_PARALLELISM": "false", "HF_HUB_CACHE": HF_CACHE,
-          "HF_HUB_OFFLINE": "1"})
+          "HF_HUB_OFFLINE": "1", "USE_HUB_KERNELS": "0"})
     .add_local_python_source("toolgate")  # last: local sources are mounted at start, not baked into a layer
 )
 # Small CPU image for the pre-flight (HF token, W&B viewer, base download) that runs before the GPU function.
@@ -115,7 +116,13 @@ def main(variant: str = "m1", smoke: bool = False) -> None:
     hf, wb = pre["hf"], pre["wandb"]
     print(f"HF token: user {hf['user']}, role {hf['role']}" + (f", target {hf['repo_id']}" if hf["repo_id"] else ""))
     print(f"W&B on {wb['base_url']}: viewer {wb['username']}, default entity {wb['default_entity']!r}, "
-          f"teams {wb['teams']} -> entity {wb['entity']!r}")
+          f"teams {wb['teams']}")
+    info = wb["entity_info"]
+    print(f"W&B entity from {wb['entity_source']}: {wb['entity']!r}; " + (
+        "does not exist" if info is None else
+        f"is_team {info['is_team']}, type {info['entity_type']}, members {info['members']}, "
+        f"default_access {info['default_access']}") + f" -> wandb.init(entity={wb['entity']!r}, "
+        f"project={meta['wandb']['project']!r})")
     if pre["base"]:
         b = pre["base"]
         print(f"Base cache: {len(b['files'])} files, {sum(b['files'].values()) / 1e9:.2f} GB, "
@@ -135,6 +142,6 @@ def main(variant: str = "m1", smoke: bool = False) -> None:
     out = runs / f"{meta['run_name']}.json"
     out.write_text(json.dumps({"meta": meta, "preflight": pre, "result": result}, indent=1) + "\n",
                    encoding="utf-8")
-    print(json.dumps({k: result[k] for k in ("steps", "train_loss", "train_s", "wandb_url", "repo_id", "timings")},
-                     indent=1))
+    print(json.dumps({k: result[k] for k in ("steps", "train_loss", "train_s", "wandb_url", "wandb", "model_load",
+                                             "repo_id", "timings")}, indent=1))
     print(f"-> {out}")
