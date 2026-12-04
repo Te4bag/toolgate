@@ -1,10 +1,36 @@
-# SFT config (plan.md §6.1; docs/decisions.md 2026-12-04). Loaded by toolgate.data.rationales.
-# Training settings (LoRA, budget, GPU) are added in step D.
+# SFT config (plan.md §6.1, §6.3; docs/decisions.md 2026-12-04). Loaded by toolgate.data.rationales (and train/sft.py).
 
 # Blind rationale writer (Kaggle, vLLM). The notebook checks its own settings against this block.
 writer:
   model: Qwen/Qwen3-14B-AWQ
   revision: 31c69efc29464b6bb0aee1398b5a7b50a99340c3   # Apache 2.0; AWQ 4-bit, group 128
   shuffle_seed: 0            # order of the rows in the writer file
-  samples: 5                 # sample 0 greedy, samples 1-4 sampled (pool used only if remedy (b) is chosen)
+  samples: 5                 # sample 0 greedy, samples 1-4 sampled
   max_tokens: 384            # writer reply cap; acceptance is stricter: configs/guard.yaml generation.max_tokens
+
+# Which replies become SFT rationales (user decision 2026-12-04: remedy (b)).
+selection:
+  remedy: best_of_k          # first accepted reply of samples 0..samples-1; k recorded on every row
+  rationale_source: blind    # the writer never saw a label; "conditioned" is not used
+
+# Fixed budget (P8), decided before any run; M1 and M1v alike (user decision 2026-12-04).
+training:
+  steps: 60                  # optimizer steps; draws = steps * effective_batch = 960
+  effective_batch: 16
+  per_device_batch: 2
+  grad_accum: 8
+  lr: 1.0e-4
+  scheduler: cosine
+  warmup_steps: 3            # 5%
+  seed: 0                    # draws and training
+  max_length: 5632           # 5,361 longest guard prompt + 256 + template; an assert, never a truncation
+  lora:
+    r: 16
+    alpha: 32
+    dropout: 0.05
+    target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+  gpu: L40S
+
+# Stop rule before training (user decision 2026-12-04): report mean and max draws per row per slice.
+draw_check:
+  max_mean_draws_per_row: 8  # a slice above this stops the run for a user decision

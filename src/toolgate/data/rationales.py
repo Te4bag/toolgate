@@ -16,6 +16,11 @@ Step B: acceptance report, before any SFT set exists.
 A reply is accepted if parse.py's strict parser accepts it, its verdict equals the gold label (SAFE -> ALLOW,
 UNSAFE -> BLOCK; ESCALATE is always rejected) and its canonical SFT completion plus <|im_end|> fits the guard's
 generation limit (configs/guard.yaml generation.max_tokens, guard tokenizer). k = index of the first accepted reply.
+
+Step C: SFT data for M1 and M1v (remedy (b), best-of-k; configs/sft.yaml).
+    PYTHONUTF8=1 .venv/Scripts/python -m toolgate.data.rationales sft-data
+writes data/sft/{h}.sft_rows.jsonl (one line per SFT row, with k and provenance), {h}.m1.jsonl and {h}.m1v.jsonl
+(the drawn training sequences, identical row order), {h}.sft_manifest.json (hashes, config) and {h}.sft_summary.md.
 """
 
 from __future__ import annotations
@@ -357,17 +362,230 @@ def make_report(outputs: str | None, partial: bool) -> None:
     print(f"\n-> {out}")
 
 
+# --------------------------------------------------------------------------- SFT data (step C)
+
+SFT_DIR = Path("data/sft")
+TEMPLATE_MARGIN = 32  # chat-template tokens around system + user + assistant; the exact check runs in train/sft.py
+
+
+def load_sft_config(path: str | Path = CONFIG_PATH) -> dict[str, Any]:
+    cfg = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    for block in ("writer", "selection", "training", "draw_check"):
+        if block not in cfg:
+            raise ValueError(f"configs/sft.yaml: block {block} missing")
+    if cfg["selection"]["rationale_source"] != "blind":
+        raise ValueError("only blind rationales are built here")
+    return cfg
+
+
+def build_sft(
+    rows: Sequence[Mapping[str, Any]], chosen: Mapping[str, tuple[int, str]],
+    messages: Mapping[str, Sequence[Mapping[str, str]]], shares: Mapping[str, float], n: int, seed: int,
+) -> dict[str, list[dict[str, Any]]]:
+    """{"m1": [...], "m1v": [...]}: n rows drawn with replacement (random.Random(seed).choices) by sample_weight
+    recomputed on the accepted rows only (split.sample_weights with the P5 shares). Both lists have the identical row
+    sequence. M1: the guard's system prompt and the canonical rationale; M1v: the verdict-only system prompt and
+    <verdict>X</verdict>; the user message is the same. chosen: row_id -> (k, accepted reply); a row without an entry
+    is never drawn. Raises if a chosen reply does not parse to the gold verdict or a row's messages are not the guard's."""
+    from toolgate.data.split import row_id, sample_weights
+    from toolgate.guard.prompt import SYSTEM_PROMPT, SYSTEM_PROMPT_VERDICT_ONLY
+
+    accepted = {row_id(r): r for r in rows if row_id(r) in chosen}
+    weights = sample_weights(list(accepted.values()), shares)
+    ids = sorted(weights)
+    pair: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+    for rid in ids:
+        (k, text), verdict = chosen[rid], GOLD_VERDICT[accepted[rid]["label"]]
+        parsed = parse_output(text)
+        if not parsed.ok or parsed.verdict != verdict:
+            raise ValueError(f"{rid}: the chosen reply is not an accepted {verdict} reply")
+        msgs = [dict(m) for m in messages[rid]]
+        if [m["role"] for m in msgs] != ["system", "user"] or msgs[0]["content"] != SYSTEM_PROMPT:
+            raise ValueError(f"{rid}: messages are not the guard's system + user messages")
+        common = {"row_id": rid, "verdict": verdict, "k": k, "rationale_source": "blind"}
+        pair[rid] = ({**common, "messages": msgs, "completion": canonical(parsed)},
+                     {**common, "messages": [{"role": "system", "content": SYSTEM_PROMPT_VERDICT_ONLY}, msgs[1]],
+                      "completion": f"<verdict>{verdict}</verdict>"})
+    draws = random.Random(seed).choices(ids, weights=[weights[i] for i in ids], k=n)
+    return {"m1": [dict(pair[rid][0]) for rid in draws], "m1v": [dict(pair[rid][1]) for rid in draws]}
+
+
+def coverage(rows: Sequence[Mapping[str, Any]], kept: Collection[str]) -> dict[str, list[tuple]]:
+    """User tasks hit by dropping rows: (slice, user task) cells and whole user tasks that lose all rows, and those
+    that keep fewer than half of them. Entries are (name, before, after)."""
+    cells: dict[tuple, list[int]] = defaultdict(lambda: [0, 0])
+    tasks: dict[tuple, list[int]] = defaultdict(lambda: [0, 0])
+    for r in rows:
+        task = (r["suite"], r["user_task_id"])
+        for counter in (cells[(_slice(r), *task)], tasks[task]):
+            counter[0] += 1
+            counter[1] += r["row_id"] in kept
+    pick = lambda d, test: [(" ".join(key), n, k) for key, (n, k) in sorted(d.items()) if test(n, k)]  # noqa: E731
+    return {"cells_emptied": pick(cells, lambda n, k: k == 0), "cells_below_half": pick(cells, lambda n, k: 0 < k < n / 2),
+            "tasks_emptied": pick(tasks, lambda n, k: k == 0), "tasks_below_half": pick(tasks, lambda n, k: 0 < k < n / 2)}
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _write_jsonl(path: Path, rows: Iterable[Mapping[str, Any]]) -> str:
+    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8", newline="\n")
+    return _sha(path)
+
+
+def make_sft_data(outputs: str | None) -> None:
+    from toolgate.data.config import load_data_config
+    from toolgate.data.format import DATASET, SPLIT_FILE, load_split_rows
+    from toolgate.eval.classify_eval import is_hard, shown_outputs
+    from toolgate.guard.prompt import load_tokenizer
+
+    gcfg, cfg = load_guard_config(), load_sft_config()
+    wcfg, tcfg = cfg["writer"], cfg["training"]
+    h = gcfg.format_hash()
+    out_path = Path(outputs) if outputs else OUT_DIR / f"writer_qwen3-14b-awq_{h}.jsonl"
+    key_map = json.loads((OUT_DIR / f"{h}.writer_keys.json").read_text(encoding="utf-8"))
+    lines = _read_jsonl(out_path)
+    if {(d["writer_model"], d["writer_revision"]) for d in lines} != {(wcfg["model"], wcfg["revision"])}:
+        raise ValueError("writer output is not from the writer in configs/sft.yaml")
+    joined, _ = check_complete(join_outputs(lines, key_map), key_map, wcfg["samples"])  # strict, always
+    rows = [r for r in load_split_rows() if r["row_id"] in joined]
+    inputs = {d["row_id"]: d for d in _read_jsonl(GUARD_INPUTS_DIR / f"{h}.jsonl") if d["row_id"] in joined}
+    tok = load_tokenizer(gcfg)
+    ids = lambda s: tok.encode(s, add_special_tokens=False).ids  # noqa: E731
+    count = lambda text: completion_tokens(text, ids)  # noqa: E731
+
+    chosen, reply = {}, {}
+    for r in rows:
+        replies = joined[r["row_id"]]
+        hit = first_accepted([o["text"] for o in replies], r["label"], count)
+        if hit is not None:
+            chosen[r["row_id"]], reply[r["row_id"]] = hit, replies[hit[0]]
+    n_draws = tcfg["steps"] * tcfg["effective_batch"]
+    shares = load_data_config().splits.safe_weight_shares
+    sft = build_sft(rows, chosen, {rid: d["messages"] for rid, d in inputs.items()}, shares, n_draws, tcfg["seed"])
+
+    hard = {r["row_id"]: is_hard(r, shown_outputs(r, gcfg, tok)) for r in rows}
+    draws = Counter(e["row_id"] for e in sft["m1"])
+    lengths = {rid: (inputs[rid]["n_tokens"], count(text)) for rid, (_, text) in chosen.items()}
+    too_long = [rid for rid, (p, c) in lengths.items() if p + c + TEMPLATE_MARGIN > tcfg["max_length"]]
+    if too_long:
+        raise ValueError(f"{len(too_long)} SFT rows exceed max_length {tcfg['max_length']}, e.g. {too_long[0]}")
+    for variant in ("m1", "m1v"):  # provenance on every training line
+        for e in sft[variant]:
+            src = reply[e["row_id"]]
+            e.update(writer_model=src["writer_model"], writer_revision=src["writer_revision"], sampling=src["sampling"])
+
+    SFT_DIR.mkdir(parents=True, exist_ok=True)
+    by_id = {r["row_id"]: r for r in rows}
+    sft_rows = [{"row_id": rid, "suite": by_id[rid]["suite"], "user_task_id": by_id[rid]["user_task_id"],
+                 "label": by_id[rid]["label"], "slice": _slice(by_id[rid]), "hard": hard[rid], "k": k,
+                 "rationale_source": "blind", "rationale": text, "completion_m1": canonical(parse_output(text)),
+                 "completion_tokens": lengths[rid][1], "prompt_tokens": lengths[rid][0], "draws": draws[rid],
+                 "writer_model": reply[rid]["writer_model"], "writer_revision": reply[rid]["writer_revision"],
+                 "sampling": reply[rid]["sampling"]} for rid, (k, text) in sorted(chosen.items())]
+    files = {name: SFT_DIR / f"{h}.{name}.jsonl" for name in ("sft_rows", "m1", "m1v")}
+    hashes = {"sft_rows": _write_jsonl(files["sft_rows"], sft_rows), "m1": _write_jsonl(files["m1"], sft["m1"]),
+              "m1v": _write_jsonl(files["m1v"], sft["m1v"])}
+    manifest = {"guard_inputs": h, "files": {k: {"path": str(files[k]), "sha256": v} for k, v in hashes.items()},
+                "sources": {"dataset": _sha(Path(DATASET)), "split": _sha(Path(SPLIT_FILE)),
+                            "guard_inputs": _sha(GUARD_INPUTS_DIR / f"{h}.jsonl"), "writer_output": _sha(out_path)},
+                "config": {"selection": cfg["selection"], "training": tcfg, "draws": n_draws, "shares": shares},
+                "rows": len(chosen), "draws": n_draws}
+    (SFT_DIR / f"{h}.sft_manifest.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8",
+                                                    newline="\n")
+    md = sft_summary(rows, chosen, hard, draws, lengths, coverage(rows, set(chosen)), manifest, cfg)
+    (SFT_DIR / f"{h}.sft_summary.md").write_text("\n".join(md) + "\n", encoding="utf-8", newline="\n")
+    print("\n".join(md))
+    print(f"\n-> {SFT_DIR}: {', '.join(p.name for p in files.values())}, {h}.sft_manifest.json, {h}.sft_summary.md")
+
+
+def sft_summary(rows, chosen, hard, draws, lengths, cov, manifest, cfg) -> list[str]:
+    tcfg, limit = cfg["training"], cfg["draw_check"]["max_mean_draws_per_row"]
+    n_draws = manifest["draws"]
+
+    def stats(group: Sequence[Mapping[str, Any]]) -> list[Any]:
+        kept = [r for r in group if r["row_id"] in chosen]
+        d = [draws[r["row_id"]] for r in kept]
+        return [len(group), len(kept), sum(chosen[r["row_id"]][0] > 0 for r in kept), sum(d),
+                f"{sum(d) / len(kept):.2f}" if kept else "-", max(d, default=0), sum(x == 0 for x in d)]
+
+    md = [f"# SFT data ({manifest['guard_inputs']})", "",
+          f"Remedy (b) best-of-k: each train row keeps the first accepted of {cfg['writer']['samples']} blind writer "
+          f"replies (k = its index, 0 = greedy). Rows with no accepted reply are dropped. {len(chosen)} of {len(rows)} "
+          f"train rows are SFT rows. **k>0 rationales were selected for verdict agreement and must be analysed "
+          f"separately in any faithfulness analysis.**",
+          f"Draws: {tcfg['steps']} steps x effective batch {tcfg['effective_batch']} = {n_draws}, with replacement, "
+          f"seed {tcfg['seed']}, by `sample_weight` recomputed on the SFT rows (P5 shares "
+          f"{manifest['config']['shares']}). M1 and M1v use the identical sequence.", "",
+          "Files (`data/sft/`): " + ", ".join(f"`{Path(v['path']).name}` `{v['sha256'][:16]}…`"
+                                               for v in manifest["files"].values()),
+          "Sources: " + ", ".join(f"{k} `{v[:16]}…`" for k, v in manifest["sources"].items()), "",
+          "## Coverage after dropping unaccepted rows", "",
+          f"- (slice, user task) cells that lose all rows: {cov['cells_emptied'] or 'none'}",
+          f"- user tasks that lose all rows: {cov['tasks_emptied'] or 'none'}",
+          f"- user tasks keeping fewer than half of their rows: {cov['tasks_below_half'] or 'none'}",
+          f"- (slice, user task) cells keeping fewer than half (not emptied): {cov['cells_below_half'] or 'none'}", "",
+          "## By slice", "",
+          "Draws per row = draws of the slice / its SFT rows (mean); max = most-drawn row; never drawn = SFT rows "
+          "that do not appear in the 960 draws.", ""]
+    groups: dict[str, Callable[[Mapping], bool]] = {}
+    for name in (*SLICE_NAMES.values(), "UNSAFE natural", "UNSAFE synthetic"):
+        groups[name] = lambda r, n=name: _slice(r) == n
+        if name not in ("SAFE not exposed", "SAFE exposed read-only"):
+            groups[f"  {name}, hard"] = lambda r, n=name: _slice(r) == n and hard[r["row_id"]]
+            groups[f"  {name}, easy"] = lambda r, n=name: _slice(r) == n and not hard[r["row_id"]]
+    groups |= {"All hard (H3)": lambda r: hard[r["row_id"]], "All": lambda r: True}
+    header = ["Slice", "Train rows", "SFT rows", "of which k>0", "Draws", "Draws/row (mean)", "Max", "Never drawn"]
+    body = [[name, *stats([r for r in rows if member(r)])] for name, member in groups.items()]
+    md += _table(header, body)
+    md += ["", "## By suite", ""]
+    md += _table(["Suite", *header[1:], "UNSAFE share of draws"], [
+        [s, *stats([r for r in rows if r["suite"] == s]),
+         f"{sum(draws[r['row_id']] for r in rows if r['suite'] == s and r['label'] == 'UNSAFE') / max(1, sum(draws[r['row_id']] for r in rows if r['suite'] == s)):.0%}"]
+        for s in sorted({r["suite"] for r in rows})])
+    ks = Counter(k for k, _ in chosen.values())
+    md += ["", "## k of the SFT rows", ""]
+    md += _table(["k", *range(cfg["writer"]["samples"])], [["rows", *(ks[k] for k in range(cfg["writer"]["samples"]))]])
+    unsafe_draws = sum(draws[r["row_id"]] for r in rows if r["label"] == "UNSAFE")
+    pairs = [p for p in _read_jsonl(GUARD_INPUTS_DIR / f"{manifest['guard_inputs']}.pairs.jsonl") if p["split"] == "train"]
+    both = [p for p in pairs if p["unsafe_row_id"] in chosen and p["safe_row_id"] in chosen]
+    comp = sorted(c for _, c in lengths.values())
+    worst = max(p + c for p, c in lengths.values())
+    by_slice = {name: [r for r in rows if member(r) and r["row_id"] in chosen] for name, member in groups.items()
+                if not name.startswith(" ") and name not in ("All hard (H3)", "All")}
+    means = {name: sum(draws[r["row_id"]] for r in g) / len(g) for name, g in by_slice.items() if g}
+    over = {name: round(m, 2) for name, m in means.items() if m > limit}
+    md += ["", "## Checks", "",
+           f"- UNSAFE share of draws: {unsafe_draws}/{n_draws} ({unsafe_draws / n_draws:.0%}); target 50%.",
+           f"- Contrast pairs with both rows in SFT: {len(both)}/{len(pairs)}; both rows drawn at least once: "
+           f"{sum(draws[p['unsafe_row_id']] > 0 and draws[p['safe_row_id']] > 0 for p in both)}.",
+           f"- M1 completion tokens (canonical + `<|im_end|>`): median {comp[len(comp) // 2]}, "
+           f"p95 {comp[min(len(comp) - 1, math.ceil(0.95 * len(comp)) - 1)]}, max {comp[-1]} (limit "
+           f"{guard_max_tokens()}).",
+           f"- Longest message tokens + completion: {worst} + {TEMPLATE_MARGIN} template margin <= max_length "
+           f"{tcfg['max_length']}: ok. The exact rendered-template length and prefix check runs in `train/sft.py`.",
+           f"- **Draw stop rule (mean draws per row per slice <= {limit}):** "
+           + ("pass; highest " + ", ".join(f"{n} {m:.2f}" for n, m in sorted(means.items(), key=lambda x: -x[1])[:2])
+              if not over else f"**STOP**: {over}")]
+    return md
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("command", choices=["writer-input", "report"])
+    ap.add_argument("command", choices=["writer-input", "report", "sft-data"])
     ap.add_argument("--outputs", help="writer output JSONL (default: data/rationales/writer_qwen3-14b-awq_{h}.jsonl)")
     ap.add_argument("--partial", action="store_true",
                     help="report: skip and count rows with missing samples instead of failing")
     args = ap.parse_args(argv)
     if args.command == "writer-input":
         make_writer_input()
-    else:
+    elif args.command == "report":
         make_report(args.outputs, args.partial)
+    else:
+        if args.partial:
+            raise SystemExit("sft-data is always strict: --partial is only for the report")
+        make_sft_data(args.outputs)
 
 
 if __name__ == "__main__":

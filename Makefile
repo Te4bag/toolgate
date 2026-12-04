@@ -7,7 +7,7 @@ export PYTHONUTF8 := 1
 # Modal job scripts (train-sft, train-grpo, guard serving) live here.
 MODAL_JOBS := modal_jobs
 
-.PHONY: help install lock data writer-input rationale-report train-sft train-grpo eval serve test
+.PHONY: help install lock data writer-input rationale-report sft-data train-sft train-grpo eval serve test
 
 help:
 	@echo "Targets:"
@@ -16,6 +16,7 @@ help:
 	@echo "  data        generate trajectories, label, split        (Day 2-3)"
 	@echo "  writer-input  blind rationale-writer input for Kaggle    (Day 5)"
 	@echo "  rationale-report  acceptance of writer replies per slice (Day 5; PARTIAL=1 skips incomplete rows)"
+	@echo "  sft-data    SFT rows and the M1 / M1v draw files (Day 5)"
 	@echo "  train-sft   SFT warm-start (M1)                         (Day 5)"
 	@echo "  train-grpo  GRPO runs (M2/M3/M4)                        (Day 6-8)"
 	@echo "  eval        classifier + end-to-end evaluation          (Day 4/9/10)"
@@ -38,6 +39,9 @@ writer-input:
 
 rationale-report:
 	$(PY) -m toolgate.data.rationales report $(if $(PARTIAL),--partial,)
+
+sft-data:
+	$(PY) -m toolgate.data.rationales sft-data
 
 train-sft:
 	@echo "train-sft: not implemented yet (Day 5; will run $(MODAL_JOBS)/sft_job.py)"

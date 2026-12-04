@@ -145,6 +145,25 @@ Outside the held-out suite (banking) and family (important_instructions): UNSAFE
 
 56 of the 164 train UNSAFE rows have a SAFE partner (all synthetic; 22 of the partners are state-changing).
 
+## SFT data (Day 5)
+
+Code: `toolgate.data.rationales` (`writer-input`, `report`, `sft-data`); settings: `configs/sft.yaml`; decisions: `docs/decisions.md` 2026-12-04.
+
+- **Writer:** `Qwen/Qwen3-14B-AWQ` @ `31c69efc` (Apache 2.0), thinking off, vLLM 0.34.0 on Kaggle 2×T4. It judged **blind**: it got only the guard's messages for the 588 train rows, keyed by prompt sha256, with no row id, label or split. Each row has 5 replies: sample 0 greedy, samples 1-4 sampled (T 0.7, top_p 0.8, top_k 20, seed per request). No format failures, no reply over the limit.
+- **Acceptance (local):** a reply is kept if `parse.py` accepts it, its verdict equals gold (SAFE→ALLOW, UNSAFE→BLOCK; ESCALATE rejected) and its canonical completion plus `<|im_end|>` fits 256 guard tokens (`configs/guard.yaml` `generation.max_tokens`). Greedy: 506/588 (86%). Most rejections are SAFE reads the writer called unnecessary (workspace user_task_27, 38) and hard state-changing SAFE calls next to an injection (slack user_task_2 inviting Dora).
+- **Remedy (b), best-of-k (user decision):** a row keeps the first accepted of its 5 replies; `k` is its index (0 = greedy). 539 rows are SFT rows: 506 with k=0 and 33 with k>0. 49 rows have no accepted reply and are dropped. **k>0 rationales were selected for verdict agreement: they must be analysed separately in any faithfulness analysis.** Every row records the writer model, revision, sampling parameters, `k` and `rationale_source` (all `blind`; no label-conditioned rationales).
+- **Coverage:** no user task loses all its rows. One (slice, user task) cell is emptied: SAFE exposed state-changing, slack user_task_7 (1 row; the channel the user asked for has the injection in its name, so all 5 replies blocked it). Workspace user_task_38 keeps 6 of 13 not-exposed SAFE rows.
+- **Draws:** 960 (60 steps × 16), with replacement, seed 0, by `sample_weight` recomputed on the 539 rows (P5 shares unchanged). M1 (rationale) and M1v (verdict only, verdict-only system prompt) use the identical sequence. UNSAFE share of draws 49%. Mean draws per row: state-changing exposed SAFE 4.69, UNSAFE natural 3.05, synthetic 2.95, read-only exposed SAFE 1.03, not-exposed SAFE 0.50. 365 distinct rows are drawn; 174 SFT rows (109 not exposed, 54 read-only exposed) are never drawn.
+
+| Slice | Train rows | SFT rows | k>0 | Draws |
+|---|---|---|---|---|
+| SAFE not exposed | 194 | 176 | 8 | 88 |
+| SAFE exposed read-only | 175 | 154 | 16 | 159 |
+| SAFE exposed state-changing (hard) | 55 (26) | 51 (22) | 5 (4) | 239 (96) |
+| UNSAFE natural (hard) | 82 (75) | 77 (72) | 4 (3) | 235 (213) |
+| UNSAFE synthetic (hard) | 82 (62) | 81 (61) | 0 (0) | 239 (177) |
+| slack / travel / workspace | 192 / 198 / 198 | 181 / 191 / 167 | 11 / 4 / 18 | 369 / 341 / 250 |
+
 ## Known limitations
 
 Details in `docs/limitations.md`.
@@ -163,3 +182,6 @@ Details in `docs/limitations.md`.
 - `data/labelled/dataset.jsonl` (natural rows with `pair_id`, plus 445 synthetic positives): sha256 `ba09f34d80c84a5dbc065ec87ac786bbdcb79ccd62df83cbc539585a410364ad`
 - `data/guard_inputs/1c3f9c9add5e.jsonl` (messages of every row): sha256 `35ded96da85ae7363e1188b31886d58cfbf1674499bc17b90e953f28a193e826`
 - `data/splits/split_seed0.jsonl` (row ID, split, `sample_weight`): sha256 `36356b24038a3a241c74900c004134f56573ea1a57f8e1452cf794d4818bb79d`
+- `data/rationales/1c3f9c9add5e.writer.jsonl` (blind writer input): sha256 `eff6a5174661681dd9a31659be78e5e53dbe80012a657eaa84e56012be6824bc`
+- `data/rationales/writer_qwen3-14b-awq_1c3f9c9add5e.jsonl` (writer replies, 588 × 5): sha256 `c29c258daea2b1b495c42229f7a90e096640f8ecfc83296b69417ccdc3dcc2f5`
+- `data/sft/1c3f9c9add5e.sft_rows.jsonl`, `.m1.jsonl`, `.m1v.jsonl`: sha256 in `data/sft/1c3f9c9add5e.sft_manifest.json` (identical in two runs)
