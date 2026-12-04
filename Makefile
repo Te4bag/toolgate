@@ -7,7 +7,7 @@ export PYTHONUTF8 := 1
 # Modal job scripts (train-sft, train-grpo, guard serving) live here.
 MODAL_JOBS := modal_jobs
 
-.PHONY: help install lock data writer-input rationale-report sft-data sft-estimate train-sft push-sft train-grpo eval serve test
+.PHONY: help install lock data writer-input rationale-report sft-data sft-estimate train-sft push-sft val-input sft-eval-report train-grpo eval serve test
 
 help:
 	@echo "Targets:"
@@ -20,6 +20,8 @@ help:
 	@echo "  sft-estimate  local preflight + expected L40S time/cost (VARIANT=m1|m1v, SMOKE=1); launches nothing"
 	@echo "  train-sft   SFT on Modal L40S (VARIANT=m1|m1v, SMOKE=1)  (Day 5; needs a clean git tree)"
 	@echo "  push-sft    upload a finished run from the Modal volume (RUN=<run_name>); CPU only"
+	@echo "  val-input   step E Kaggle inputs: key-only val + eval files and their manifest (Day 5)"
+	@echo "  sft-eval-report  step E val report from the unzipped notebook outputs (OUTPUTS=<folder>)"
 	@echo "  train-grpo  GRPO runs (M2/M3/M4)                        (Day 6-8)"
 	@echo "  eval        classifier + end-to-end evaluation          (Day 4/9/10)"
 	@echo "  serve       FastAPI service                             (Day 11)"
@@ -55,6 +57,12 @@ train-sft:
 
 push-sft:
 	$(PY) -m modal run $(MODAL_JOBS)/sft_job.py --push-only $(RUN)
+
+val-input:
+	$(PY) -m toolgate.eval.sft_eval val-input
+
+sft-eval-report:
+	$(PY) -m toolgate.eval.sft_eval report --outputs $(OUTPUTS)
 
 train-grpo:
 	@echo "train-grpo: not implemented yet (Day 6-8; will run $(MODAL_JOBS)/grpo_job.py)"
