@@ -61,7 +61,8 @@ estimate:
                                 # base = 6; +2 for attention at 2-5k tokens, the fp32 loss over 152k logits, LoRA
   peak_flops: 3.62e+14       # L40S dense bf16 tensor throughput
   mfu: 0.30                  # assumed fraction of peak (HF Trainer, sdpa, batch 2, no packing)
-  overhead_s: 240            # GPU container: imports, base load from the cache volume, checks, save, push (recalibrate after smoke)
+  overhead_s: 90             # recalibrated on smoke m1-smoke-76be5e70 (2026-12-04): load 5 + prepare 7 x6 (960 vs 160 draws)
+                             # + save 2 + other 4 + HF push ~20 (not in smoke) + cold start 14 (wall - function) = ~87
   usd_per_s: 0.000553        # Modal L40S, modal.com/pricing 2026-12-04
   limit_factor: 2
 
