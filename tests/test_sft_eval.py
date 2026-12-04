@@ -187,6 +187,53 @@ def test_read_token_refuses(info):
     assert E.read_token_problems(info, REPOS)
 
 
+# The token_shape the notebook printed on Kaggle (2026-12-04): the Hub adds the owner's user scope with no permissions.
+KAGGLE_SHAPE = {"user": "te4bag", "role": "fineGrained", "scoped": [
+    {"type": "model", "name": "te4bag/toolgate-m1v-v1", "permissions": ["repo.content.read"]},
+    {"type": "model", "name": "te4bag/toolgate-m1-v1", "permissions": ["repo.content.read"]},
+    {"type": "user", "name": "te4bag", "permissions": []}], "global": [], "canReadGatedRepos": False}
+
+
+def from_shape(shape):
+    """The whoami-v2 response that token_shape turns into `shape`."""
+    return {"name": shape["user"], "auth": {"accessToken": {"role": shape["role"], "fineGrained": {
+        "scoped": [{"entity": {"type": s["type"], "name": s["name"]}, "permissions": s["permissions"]}
+                   for s in shape["scoped"]],
+        "global": shape["global"], "canReadGatedRepos": shape["canReadGatedRepos"]}}}}
+
+
+def test_read_token_accepts_the_kaggle_shape():
+    info = from_shape(KAGGLE_SHAPE)
+    assert E.token_shape(info) == KAGGLE_SHAPE
+    assert E.read_token_problems(info, REPOS) == []
+
+
+def _variant(scoped=None, **kw):
+    return {**KAGGLE_SHAPE, "scoped": scoped if scoped is not None else KAGGLE_SHAPE["scoped"], **kw}
+
+
+@pytest.mark.parametrize("shape", [
+    # the owner's user scope with a permission
+    _variant([*KAGGLE_SHAPE["scoped"][:2], {"type": "user", "name": "te4bag", "permissions": ["repo.content.read"]}]),
+    # a third repo
+    _variant([*KAGGLE_SHAPE["scoped"],
+              {"type": "model", "name": "te4bag/toolgate-other", "permissions": ["repo.content.read"]}]),
+    # a write permission on an adapter repo
+    _variant([{"type": "model", "name": "te4bag/toolgate-m1v-v1", "permissions": ["repo.content.read", "repo.write"]},
+              *KAGGLE_SHAPE["scoped"][1:]]),
+    # a global permission
+    _variant(**{"global": ["inference.serverless.write"]}),
+    # also: one adapter repo missing, another read permission, gated access, another role
+    _variant(KAGGLE_SHAPE["scoped"][1:]),
+    _variant([{"type": "model", "name": "te4bag/toolgate-m1v-v1", "permissions": ["repo.access.read"]},
+              *KAGGLE_SHAPE["scoped"][1:]]),
+    _variant(canReadGatedRepos=True),
+    _variant(role="read"),
+])
+def test_read_token_refuses_kaggle_variants(shape):
+    assert E.read_token_problems(from_shape(shape), REPOS)
+
+
 def test_token_shape_has_no_secret_fields():
     shape = E.token_shape(whoami())
     assert set(shape) == {"user", "role", "scoped", "global", "canReadGatedRepos"}

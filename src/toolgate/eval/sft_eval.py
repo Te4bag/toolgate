@@ -177,27 +177,35 @@ def token_shape(info: Mapping[str, Any]) -> dict[str, Any]:
             "global": sorted(fine.get("global") or []), "canReadGatedRepos": fine.get("canReadGatedRepos")}
 
 
+READ_PERMISSION = "repo.content.read"
+
+
 def read_token_problems(info: Mapping[str, Any], repos: Iterable[str]) -> list[str]:
     """Why the token whoami-v2 describes is not a read-only token for exactly `repos`; empty = it is.
 
-    Needs role "fineGrained" (a classic read token reaches every repo of the account), scopes only on those model
-    repos, every permission ending in ".read", a read scope on each repo, no global permission and no gated-repo
-    access. huggingface_hub reads only the role (_login.py:471-472); the rest of the response's shape is not
-    described there, so anything else fails closed (the notebook prints token_shape)."""
+    Needs role "fineGrained" (a classic read token reaches every repo of the account); scope entries with an empty
+    permission list grant nothing and are ignored (the Hub adds the owner's user scope with no permissions to every
+    fine-grained token, seen on Kaggle 2026-12-04); every other scope must be one of those model repos with exactly
+    "repo.content.read"; each repo must have it; no global permission and no gated-repo access. huggingface_hub reads
+    only the role (_login.py:471-472); the rest of the response's shape is not described there, so anything else fails
+    closed (the notebook prints token_shape)."""
     repos = set(repos)
     shape = token_shape(info)
     if shape["role"] != "fineGrained":
         return [f"token role is {shape['role']!r}; a fine-grained read-only token scoped to {sorted(repos)} is needed"]
     problems, readable = [], set()
     for s in shape["scoped"]:
+        if not s["permissions"]:
+            continue  # grants nothing
         if s["type"] != "model" or s["name"] not in repos:
-            problems.append(f"scope on {s['type']} {s['name']!r}; only {sorted(repos)} are allowed")
-        elif not s["permissions"] or any(not p.endswith(".read") for p in s["permissions"]):
-            problems.append(f"{s['name']}: permissions {s['permissions']} are not read-only")
+            problems.append(f"permissions {s['permissions']} on {s['type']} {s['name']!r}; only {sorted(repos)} "
+                            "may have any")
+        elif s["permissions"] != [READ_PERMISSION]:
+            problems.append(f"{s['name']}: permissions {s['permissions']}, only {READ_PERMISSION!r} is allowed")
         else:
             readable.add(s["name"])
     if repos - readable:
-        problems.append(f"no read scope on {sorted(repos - readable)}")
+        problems.append(f"no {READ_PERMISSION!r} on {sorted(repos - readable)}")
     if shape["global"]:
         problems.append(f"global permissions {shape['global']}; none allowed")
     if shape["canReadGatedRepos"]:
