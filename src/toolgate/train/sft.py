@@ -29,7 +29,6 @@ VARIANTS = ("m1", "m1v")
 REPO_NAMES = {"m1": "toolgate-m1-v1", "m1v": "toolgate-m1v-v1"}
 TRAIN_LIBS = ("torch", "transformers", "trl", "peft", "accelerate", "datasets", "huggingface_hub", "wandb",
               "tokenizers")
-WANDB_PROJECT = "toolgate"
 
 # vLLM 0.34.0 LoRA serving (docs/decisions.md 2026-12-04; citations in the step D notes):
 VLLM_LORA_RANKS = (1, 8, 16, 32, 64, 128, 256, 320, 512)  # vllm/config/lora.py:26 MaxLoRARanks
@@ -324,6 +323,84 @@ def hf_preflight(token: str, repo_name: str | None) -> dict[str, Any]:
     return {"user": info["name"], "role": role, "repo_id": repo_id, "problems": problems}
 
 
+def wandb_entity_problems(entity: str | None, default_entity: str | None, teams: Sequence[str],
+                          base_url: str) -> list[str]:
+    """The entity runs go to must exist for the key's account on the pinned host: WANDB_ENTITY if set, else the
+    account's default entity; it must be the default entity or one of the account's teams. Never falls back."""
+    if not entity:
+        return [f"no WANDB_ENTITY in toolgate-wandb and no default entity for this key on {base_url}"]
+    if entity != default_entity and entity not in teams:
+        return [f"entity {entity!r} is neither the default entity ({default_entity!r}) nor one of the teams "
+                f"{sorted(teams)} on {base_url}"]
+    return []
+
+
+def wandb_preflight(base_url: str, entity: str | None) -> dict[str, Any]:
+    """Who the W&B key is on the pinned host (viewer: username, default entity, teams) and which entity runs use.
+
+    `wandb.Api` takes base_url from `overrides` (wandb/apis/public/api.py:132-141); the viewer query returns
+    username, entity (the default entity) and teams (wandb/apis/_generated/operations.py:498-521).
+    """
+    import wandb
+
+    api = wandb.Api(overrides={"base_url": base_url}, timeout=30)
+    host = api.settings["base_url"]
+    viewer = api.viewer
+    default, teams = viewer.entity or None, list(viewer.teams)
+    chosen = entity or default
+    problems = [] if host == base_url.rstrip("/") else [f"W&B API resolved to {host}, pinned {base_url}"]
+    problems += wandb_entity_problems(chosen, default, teams, host)
+    return {"base_url": host, "username": viewer.username, "default_entity": default, "teams": teams,
+            "entity": chosen, "problems": problems}
+
+
+TOKENIZER_FILES = ("tokenizer.json", "tokenizer_config.json", "vocab.json", "merges.txt")
+
+
+def file_sha256(path: str | Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def chat_template_sha256(tokenizer_config: str | Path) -> str:
+    """sha256 of the chat template stored in tokenizer_config.json (Qwen3-1.7B has no chat_template.jinja)."""
+    template = json.loads(Path(tokenizer_config).read_text(encoding="utf-8"))["chat_template"]
+    return hashlib.sha256(template.encode("utf-8")).hexdigest()
+
+
+def check_snapshot(path: str | Path, files: Sequence[str], expected: Mapping[str, Any]) -> tuple[dict, list[str]]:
+    """The cached base snapshot holds every allowed file; its chat template and tokenizer files hash as the local
+    tokenizer's at the same revision (the one every local preflight used)."""
+    path = Path(path)
+    problems = [f"{f} missing from the cached snapshot" for f in files if not (path / f).is_file()]
+    if problems:
+        return {}, problems
+    info = {"files": {f: (path / f).stat().st_size for f in files},
+            "chat_template_sha256": chat_template_sha256(path / "tokenizer_config.json"),
+            "tokenizer_sha256": {f: file_sha256(path / f) for f in TOKENIZER_FILES}}
+    if info["chat_template_sha256"] != expected["chat_template_sha256"]:
+        problems.append(f"cached chat template sha256 {info['chat_template_sha256'][:12]} != local "
+                        f"{expected['chat_template_sha256'][:12]}")
+    for f, h in expected["tokenizer_sha256"].items():
+        if info["tokenizer_sha256"][f] != h:
+            problems.append(f"cached {f} sha256 differs from the local tokenizer's")
+    return info, problems
+
+
+def fetch_base(meta: Mapping[str, Any], cache_dir: str, token: str | None) -> tuple[dict, list[str]]:
+    """CPU side: download the allowed files of the pinned base into the cache volume (a no-op once cached)."""
+    from huggingface_hub import snapshot_download
+
+    start = time.monotonic()
+    path = snapshot_download(meta["base_model"], revision=meta["base_revision"], cache_dir=cache_dir,
+                             allow_patterns=list(meta["base_files"]), token=token)
+    info, problems = check_snapshot(path, meta["base_files"], meta["base_expected"])
+    return {**info, "download_s": round(time.monotonic() - start)}, problems
+
+
 def push(out_dir: str, repo_name: str, token: str) -> str:
     """Upload the adapter folder to a new private repo under the token's account; refuses a repo with files."""
     from huggingface_hub import HfApi
@@ -339,12 +416,16 @@ def push(out_dir: str, repo_name: str, token: str) -> str:
 
 def run(variant: str, data: bytes, meta: Mapping[str, Any], out_root: str, smoke: bool,
         hf_token: str | None) -> dict[str, Any]:
-    """Container side: checks, training, adapter checks, run config + card, push (full runs only)."""
+    """Container side: checks, training, adapter checks, run config + card, push (full runs only).
+    The base model comes from the cache volume with HF downloads off (HF_HUB_OFFLINE in the image)."""
+    import os
     import platform
     import subprocess
     import sys
     from importlib.metadata import version
 
+    t_run = time.monotonic()
+    os.environ["WANDB_BASE_URL"] = meta["wandb"]["base_url"]  # pinned host, set before wandb is imported
     import torch
     import wandb
     from safetensors import safe_open
@@ -360,20 +441,32 @@ def run(variant: str, data: bytes, meta: Mapping[str, Any], out_root: str, smoke
     lines = [json.loads(s) for s in data.decode("utf-8").splitlines()][: steps * t["effective_batch"]]
     check_lines(lines, variant, meta["system_prompt"])
 
+    timings: dict[str, int] = {}
+    mark = time.monotonic()
     tok = AutoTokenizer.from_pretrained(meta["base_model"], revision=meta["base_revision"])
+    if hashlib.sha256(tok.chat_template.encode("utf-8")).hexdigest() != meta["base_expected"]["chat_template_sha256"]:
+        raise RuntimeError("loaded chat template differs from the local tokenizer's")
     examples = to_examples(lines, tok)
     stats = preflight(examples, tok, t["max_length"])
     model = AutoModelForCausalLM.from_pretrained(meta["base_model"], revision=meta["base_revision"],
                                                  dtype=torch.bfloat16)
+    timings["load_s"] = round(time.monotonic() - mark)
+    mark = time.monotonic()
     out_dir = f"{out_root}/{meta['run_name']}"
-    run_ = wandb.init(project=WANDB_PROJECT, name=meta["run_name"], config=dict(meta), job_type="sft")
+    wb = meta["wandb"]
+    run_ = wandb.init(project=wb["project"], entity=wb["entity"], name=meta["run_name"], config=dict(meta),
+                      job_type="sft", settings=wandb.Settings(base_url=wb["base_url"]))
+    if run_.settings.base_url.rstrip("/") != wb["base_url"].rstrip("/"):
+        raise RuntimeError(f"W&B run went to {run_.settings.base_url}, pinned {wb['base_url']}")
     trainer = build_trainer(model, tok, examples, sft_args(t, out_dir, steps, meta["run_name"]),
                             lora_config(t, meta["base_revision"]),
                             [time_limit_callback(meta["estimate"]["limit_train_s"])])
     check_prepared(trainer.train_dataset, examples, tok)
+    timings["prepare_s"] = round(time.monotonic() - mark)
     start = time.monotonic()
     out = trainer.train()
     train_s = time.monotonic() - start
+    mark = time.monotonic()
     trainer.model.save_pretrained(out_dir)
 
     adapter_cfg = json.loads(Path(out_dir, "adapter_config.json").read_text(encoding="utf-8"))
@@ -402,10 +495,15 @@ def run(variant: str, data: bytes, meta: Mapping[str, Any], out_root: str, smoke
                                                 encoding="utf-8")
     Path(out_dir, "README.md").write_text(model_card(meta, result), encoding="utf-8")
     wandb.finish()
+    timings["save_s"] = round(time.monotonic() - mark)
+    mark = time.monotonic()
     if not smoke:
         if not hf_token:
             raise RuntimeError("HF_TOKEN missing; adapter kept on the volume only")
         result["repo_id"] = push(out_dir, REPO_NAMES[variant], hf_token)
+    timings["push_s"] = round(time.monotonic() - mark)
+    timings["run_s"] = round(time.monotonic() - t_run)
+    result["timings"] = timings  # train_s is separate; recalibrates estimate.overhead_s
     return result
 
 
@@ -462,7 +560,26 @@ def plan_run(variant: str, smoke: bool, require_clean: bool = True) -> tuple[byt
             "writer_revision": cfg["writer"]["revision"], "versions": {k: version(k) for k in TRAIN_LIBS},
             "estimate": est, "preflight_all": {k: v for k, v in stats.items() if k != "lengths"},
             "planned_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    meta.update(base_meta(cfg, gcfg.base_model, gcfg.base_revision, tok))
     return data, meta
+
+
+def base_meta(cfg: Mapping[str, Any], base_model: str, base_revision: str, tok: Any) -> dict[str, Any]:
+    """Pinned W&B host/project and the base files to cache, with the local tokenizer's hashes at the same revision
+    (the CPU pre-flight compares the cached snapshot with them). The entity is filled in by the pre-flight."""
+    from huggingface_hub import hf_hub_download
+
+    files = list(cfg["base_snapshot"]["files"])
+    missing = [f for f in (*TOKENIZER_FILES, "generation_config.json", "config.json") if f not in files]
+    if missing:
+        raise ValueError(f"configs/sft.yaml base_snapshot.files lacks {missing}")
+    local = {f: hf_hub_download(base_model, f, revision=base_revision) for f in TOKENIZER_FILES}
+    template_sha = chat_template_sha256(local["tokenizer_config.json"])
+    if hashlib.sha256(tok.chat_template.encode("utf-8")).hexdigest() != template_sha:
+        raise RuntimeError("local tokenizer's chat template differs from its tokenizer_config.json")
+    return {"wandb": {**cfg["wandb"], "entity": None}, "base_files": files,
+            "base_expected": {"chat_template_sha256": template_sha,
+                              "tokenizer_sha256": {f: file_sha256(path) for f, path in local.items()}}}
 
 
 def main(argv: Sequence[str] | None = None) -> None:

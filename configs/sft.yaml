@@ -32,6 +32,27 @@ training:
   gpu: L40S
   smoke_steps: 10            # smoke run: first 160 draws; memory/data check only, never pushed or used to select
 
+# W&B host pinned (user decision 2026-12-04): wandb 0.31.3 defaults to CoreWeave Forge (wandb/sdk/lib/urls.py:7).
+# The entity comes from WANDB_ENTITY in the toolgate-wandb Modal secret; the pre-flight never falls back.
+wandb:
+  base_url: https://api.wandb.ai
+  project: toolgate
+
+# Base files the CPU pre-flight downloads once into the Modal volume toolgate-hf-cache (allow_patterns, exact names).
+# Qwen3-1.7B @ 70d244cc: the chat template is inside tokenizer_config.json (no chat_template.jinja, no
+# special_tokens_map.json, no added_tokens.json in the repo). Left out: .gitattributes, LICENSE, README.md.
+base_snapshot:
+  files:
+    - config.json
+    - generation_config.json
+    - model.safetensors.index.json
+    - model-00001-of-00002.safetensors
+    - model-00002-of-00002.safetensors
+    - tokenizer.json
+    - tokenizer_config.json
+    - vocab.json
+    - merges.txt
+
 # Expected L40S time and cost (train/sft.py estimate; logged before every launch). The job stops at limit_factor x:
 # the training loop by a callback, the whole Modal call by its timeout.
 estimate:
@@ -40,7 +61,7 @@ estimate:
                                 # base = 6; +2 for attention at 2-5k tokens, the fp32 loss over 152k logits, LoRA
   peak_flops: 3.62e+14       # L40S dense bf16 tensor throughput
   mfu: 0.30                  # assumed fraction of peak (HF Trainer, sdpa, batch 2, no packing)
-  overhead_s: 240            # inside the container: imports, base download, tokenizing, checks, save, push
+  overhead_s: 240            # GPU container: imports, base load from the cache volume, checks, save, push (recalibrate after smoke)
   usd_per_s: 0.000553        # Modal L40S, modal.com/pricing 2026-12-04
   limit_factor: 2
 

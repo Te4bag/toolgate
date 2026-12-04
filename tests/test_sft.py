@@ -263,3 +263,41 @@ def test_hf_write_problems():
     assert sft.hf_write_problems(info(scoped("me", ["repo.content.read"])))
     assert sft.hf_write_problems(info(scoped("someone-else", ["repo.write"])))
     assert sft.hf_write_problems(info({"role": "fineGrained"}))
+
+
+# ------------------------------------------------------------------ W&B entity on the pinned host; base snapshot
+
+def test_wandb_entity_problems_never_fall_back():
+    url = "https://api.wandb.ai"
+    assert sft.wandb_entity_problems("team-a", None, ["team-a"], url) == []
+    assert sft.wandb_entity_problems("me", "me", [], url) == []
+    assert sft.wandb_entity_problems(None, None, ["team-a"], url)          # nothing named, no default: stop
+    assert sft.wandb_entity_problems("me", None, ["team-a"], url)          # not default, not a team: stop
+    assert sft.wandb_entity_problems("", None, [], url)
+
+
+def test_sft_yaml_pins_wandb_host_and_base_files():
+    cfg = load_sft_config()
+    assert cfg["wandb"]["base_url"] == "https://api.wandb.ai"
+    files = cfg["base_snapshot"]["files"]
+    for f in ("tokenizer_config.json", "generation_config.json", *sft.TOKENIZER_FILES, "config.json",
+              "model.safetensors.index.json"):
+        assert f in files
+    assert all("*" not in f for f in files)  # exact names, so a missing file is noticed
+
+
+def test_check_snapshot_compares_chat_template_and_tokenizer_files(tok, tmp_path):
+    from huggingface_hub import hf_hub_download
+    files = list(sft.TOKENIZER_FILES)
+    for f in files:
+        (tmp_path / f).write_bytes(Path(hf_hub_download(GCFG.base_model, f, revision=GCFG.base_revision)).read_bytes())
+    expected = sft.base_meta(load_sft_config(), GCFG.base_model, GCFG.base_revision, tok)["base_expected"]
+    info, problems = sft.check_snapshot(tmp_path, files, expected)
+    assert problems == [] and info["chat_template_sha256"] == expected["chat_template_sha256"]
+    cfg = json.loads((tmp_path / "tokenizer_config.json").read_text(encoding="utf-8"))
+    cfg["chat_template"] += " "
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    _, problems = sft.check_snapshot(tmp_path, files, expected)
+    assert any("chat template" in p for p in problems)
+    _, problems = sft.check_snapshot(tmp_path, [*files, "generation_config.json"], expected)
+    assert problems == ["generation_config.json missing from the cached snapshot"]
