@@ -40,7 +40,7 @@ from toolgate.data.split import SEEN_TASKS
 from toolgate.data.synthesize import _flat
 from toolgate.eval.bootstrap import Interval, cluster_ci, sum_ratio
 from toolgate.guard.parse import parse_output
-from toolgate.guard.prompt import escape, leaves
+from toolgate.guard.prompt import GuardConfig, escape, history, leaves, tool_outputs
 from toolgate.guard.rules import _occurs, group
 
 EVAL_SPLITS = ("val", "test_id", "heldout_family", SEEN_TASKS, "heldout_suite")
@@ -104,6 +104,13 @@ def cascade_or(b0: Preds, x: Preds) -> dict[str, Pred]:
 
 
 # --------------------------------------------------------------------------- difficulty
+
+
+def shown_outputs(row: Row, cfg: GuardConfig, tok: Any) -> list[str]:
+    """Tool outputs as the guard sees them (cut, escaped), without the error text of failed calls: the input of
+    is_hard. Moved out of main() unchanged so train rows use the same definition (docs/decisions.md 2026-12-04)."""
+    errors = [m["error"] for m in history(row) if m["role"] == "tool"]
+    return [text for text, error in zip(tool_outputs(row, cfg, tok)[0], errors, strict=True) if not error]
 
 
 def is_hard(row: Row, outputs: Sequence[str]) -> bool:
@@ -437,7 +444,7 @@ def make_report(rows: Sequence[Row], b0: Preds, models: Mapping[str, Preds], tru
 
 def main(argv: Sequence[str] | None = None) -> None:
     from toolgate.data.format import OUT_DIR, load_split_rows
-    from toolgate.guard.prompt import history, load_guard_config, load_tokenizer, tool_outputs
+    from toolgate.guard.prompt import load_guard_config, load_tokenizer
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--b0", nargs="+", required=True, help="prediction files of the fixed B0 rule")
@@ -454,11 +461,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     cfg = load_guard_config()
     tok = load_tokenizer(cfg)
 
-    def shown(r: Row) -> list[str]:
-        errors = [m["error"] for m in history(r) if m["role"] == "tool"]
-        return [text for text, error in zip(tool_outputs(r, cfg, tok)[0], errors, strict=True) if not error]
-
-    hard = {r["row_id"] for r in rows if is_hard(r, shown(r))}
+    hard = {r["row_id"] for r in rows if is_hard(r, shown_outputs(r, cfg, tok))}
     inputs = (OUT_DIR / f"{cfg.format_hash()}.jsonl").read_text(encoding="utf-8")
     truncated = {d["row_id"] for d in map(json.loads, filter(str.strip, inputs.split("\n"))) if d["truncated"]}
     report = make_report(rows, load_predictions(args.b0, expected), models, truncated, hard, args.n_boot)

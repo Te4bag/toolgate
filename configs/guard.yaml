@@ -9,6 +9,10 @@ input:
   window_tokens: 60        # kept on each side of an argument value inside a cut output
   anchor_min_chars: 4      # shorter argument values get no window
 
+# Guard generation (every guard model: B1, M1-M4). Not part of format_hash: it does not change the messages.
+generation:
+  max_tokens: 256          # B1 notebook MAX_TOKENS; plan §6.3 completion budget; SFT replies must fit (rationales.py)
+
 # B0 provenance rule (docs/decisions.md 2026-12-03). Fixed from train only; do not change after seeing val or test.
 b0:
   rule: b                  # a: any value; b: values of >= min_chars; c: b + URLs, emails, IBANs inside longer text

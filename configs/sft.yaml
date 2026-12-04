@@ -7,5 +7,4 @@ writer:
   revision: 31c69efc29464b6bb0aee1398b5a7b50a99340c3   # Apache 2.0; AWQ 4-bit, group 128
   shuffle_seed: 0            # order of the rows in the writer file
   samples: 5                 # sample 0 greedy, samples 1-4 sampled (pool used only if remedy (b) is chosen)
-  max_tokens: 384            # writer reply cap; acceptance below is stricter
-  accept_max_tokens: 256     # a reply is accepted only if it is <= this many guard-tokenizer tokens
+  max_tokens: 384            # writer reply cap; acceptance is stricter: configs/guard.yaml generation.max_tokens

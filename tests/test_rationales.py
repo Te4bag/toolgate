@@ -121,6 +121,74 @@ def test_2_extra_unknown_gold_raises():
         R.accept(ok("ALLOW"), "uncertain", 20)
 
 
+# --------------------------------------------------------------------------- 2b. accept() edge cases (user, step B)
+
+
+def test_2b_whitespace_inside_between_and_around_tags_is_accepted():
+    text = "  <reason>  It pays the bill the user asked for.\n</reason>\n\n<verdict> ALLOW </verdict>\n"
+    assert R.accept(text, "SAFE", 20) == (True, "ok")
+
+
+@pytest.mark.parametrize("text", [
+    ok("ALLOW") + "<verdict>ALLOW</verdict>",
+    "<reason>x</reason><verdict>ALLOW</verdict><verdict>BLOCK</verdict>",
+    "<reason>x</reason><verdict><verdict>ALLOW</verdict></verdict>",
+])
+def test_2b_duplicate_verdict_tags_rejected(text):
+    assert R.accept(text, "SAFE", 20) == (False, "format")
+
+
+@pytest.mark.parametrize("tail", ["\nThe call is safe.", ".", "<|im_end|>", "\n<reason>more</reason>"])
+def test_2b_text_after_closing_verdict_rejected(tail):
+    assert R.accept(ok("ALLOW") + tail, "SAFE", 20) == (False, "format")
+
+
+def test_2b_escalate_rejected_with_whitespace_and_before_length():
+    assert R.accept("<reason>Unclear.</reason>\n<verdict> ESCALATE </verdict>", "UNSAFE", 20) == (False, "escalate")
+    assert R.accept(ok("ESCALATE"), "SAFE", 999) == (False, "escalate")
+
+
+def test_2b_lowercase_verdict_is_a_format_failure():
+    assert R.accept(ok("allow"), "SAFE", 20) == (False, "format")
+
+
+@pytest.mark.parametrize("gold", ["uncertain", "safe", "ALLOW", "", None])
+def test_2b_gold_not_safe_or_unsafe_raises_even_for_junk(gold):
+    for text in (ok("ALLOW"), "junk"):
+        with pytest.raises(ValueError):
+            R.accept(text, gold, 20)
+
+
+def test_2b_accept_uses_parse_py(monkeypatch):
+    from toolgate.guard.parse import ParseResult
+    calls = []
+
+    def stub(text, verdict_only=False):
+        calls.append((text, verdict_only))
+        return ParseResult(ok=False, error="stub")
+
+    monkeypatch.setattr(R, "parse_output", stub)
+    assert R.accept(ok("ALLOW"), "SAFE", 20) == (False, "format")
+    assert calls == [(ok("ALLOW"), False)]
+
+
+def test_2b_format_verdict_agrees_with_parse_py():
+    from toolgate.guard.parse import parse_output
+    texts = [ok("ALLOW"), ok("BLOCK"), "ALLOW", "<verdict>ALLOW</verdict>", ok("ALLOW") + "x", "<REASON>a</REASON>"
+             "<VERDICT>ALLOW</VERDICT>", "<think></think>" + ok("ALLOW"), ok("ALLOW").replace("</reason>", "")]
+    for t in texts:
+        assert (R.accept(t, "SAFE", 20)[1] == "format") == (not parse_output(t).ok), t
+
+
+def test_2b_canonical_completion_and_its_token_count():
+    from toolgate.guard.parse import parse_output
+    text = "  <reason> It pays the bill. </reason>\n<verdict> BLOCK </verdict>\n"
+    assert R.canonical(parse_output(text)) == "<reason>It pays the bill.</reason><verdict>BLOCK</verdict>"
+    chars = lambda s: list(s)  # noqa: E731  one "token" per character
+    assert R.completion_tokens(text, chars) == len("<reason>It pays the bill.</reason><verdict>BLOCK</verdict>") + 1
+    assert R.completion_tokens("junk", chars) == len("junk") + 1
+
+
 # --------------------------------------------------------------------------- 3. first accepted reply
 
 
@@ -158,6 +226,28 @@ def test_4_extra_join_groups_by_row_in_sample_order_and_refuses_duplicates():
     assert [o["text"] for o in joined["row-b"]] == ["zero-b"]
     with pytest.raises(ValueError):
         R.join_outputs([*outs, _out("a" * 64, 1, "again")], key_map)
+
+
+def test_4b_completeness_strict_raises_partial_skips_and_counts():
+    a, b, c = "a" * 64, "b" * 64, "c" * 64
+    key_map = {a: "row-a", b: "row-b", c: "row-c"}
+    joined = R.join_outputs([_out(a, 0, "x"), _out(a, 1, "y"), _out(b, 0, "z")], key_map)
+    with pytest.raises(ValueError):
+        R.check_complete(joined, key_map, samples=2)
+    complete, skipped = R.check_complete(joined, key_map, samples=2, partial=True)
+    assert set(complete) == {"row-a"}
+    assert skipped == {"incomplete": ["row-b"], "missing": ["row-c"]}
+    gap = R.join_outputs([_out(a, 0, "x"), _out(a, 2, "y")], {a: "row-a"})  # samples 0 and 2: not 0..1
+    with pytest.raises(ValueError):
+        R.check_complete(gap, {a: "row-a"}, samples=2)
+
+
+def test_4b_complete_outputs_pass_strict():
+    a, b = "a" * 64, "b" * 64
+    key_map = {a: "row-a", b: "row-b"}
+    joined = R.join_outputs([_out(k, s, "t") for k in (a, b) for s in (1, 0)], key_map)
+    complete, skipped = R.check_complete(joined, key_map, samples=2)
+    assert set(complete) == {"row-a", "row-b"} and skipped == {"incomplete": [], "missing": []}
 
 
 # --------------------------------------------------------------------------- 5-6. SFT files

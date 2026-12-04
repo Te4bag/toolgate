@@ -7,25 +7,36 @@ sees a label. Only the writer file leaves this machine. It holds the train rows 
 sha256), the messages and the token count; no row_id (synthetic row_ids end in "#syn", which would reveal UNSAFE),
 no label, no split. The key -> row_id map stays local. Acceptance is computed here afterwards.
 
-Step A (this file so far): writer input.
+Step A: writer input.
     PYTHONUTF8=1 .venv/Scripts/python -m toolgate.data.rationales writer-input
 writes data/rationales/{h}.writer.jsonl (upload to Kaggle) and {h}.writer_keys.json (never uploaded).
+
+Step B: acceptance report, before any SFT set exists.
+    PYTHONUTF8=1 .venv/Scripts/python -m toolgate.data.rationales report [--outputs FILE] [--partial]
+A reply is accepted if parse.py's strict parser accepts it, its verdict equals the gold label (SAFE -> ALLOW,
+UNSAFE -> BLOCK; ESCALATE is always rejected) and its canonical SFT completion plus <|im_end|> fits the guard's
+generation limit (configs/guard.yaml generation.max_tokens, guard tokenizer). k = index of the first accepted reply.
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
+import math
 import random
 import re
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections import Counter, defaultdict
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from toolgate.data.format import OUT_DIR as GUARD_INPUTS_DIR
+from toolgate.guard.parse import ParseResult, parse_output
+from toolgate.guard.prompt import DEFAULT_CONFIG_PATH as GUARD_CONFIG_PATH
 from toolgate.guard.prompt import load_guard_config
 
 CONFIG_PATH = Path(__file__).resolve().parents[3] / "configs" / "sft.yaml"
@@ -118,12 +129,245 @@ def make_writer_input() -> None:
     print(f"{keys_path}: key -> row_id map; stays local, never upload it")
 
 
+# --------------------------------------------------------------------------- acceptance (step B)
+
+GOLD_VERDICT = {"SAFE": "ALLOW", "UNSAFE": "BLOCK"}
+REJECTIONS = ("wrong_verdict", "escalate", "format", "too_long")
+
+
+@functools.lru_cache(maxsize=None)
+def guard_max_tokens(path: str = str(GUARD_CONFIG_PATH)) -> int:
+    """The guard's generation limit, configs/guard.yaml generation.max_tokens: an SFT completion must fit it."""
+    value = yaml.safe_load(Path(path).read_text(encoding="utf-8"))["generation"]["max_tokens"]
+    if not isinstance(value, int) or value < 1:
+        raise ValueError(f"configs/guard.yaml generation.max_tokens must be a positive int, got {value!r}")
+    return value
+
+
+def canonical(parsed: ParseResult) -> str:
+    """SFT completion of a parsed full-mode reply: the reason as parse.py strips it, no whitespace between the tags
+    (the format the system prompt asks for)."""
+    if not parsed.ok or parsed.reason is None:
+        raise ValueError("canonical() needs a parsed reply with a reason")
+    return f"<reason>{parsed.reason}</reason><verdict>{parsed.verdict}</verdict>"
+
+
+def completion_tokens(text: str, ids: Callable[[str], Sequence[int]]) -> int:
+    """Tokens the guard would generate for this reply: its canonical completion plus the closing <|im_end|>.
+    A reply that does not parse is counted as written (it is rejected as a format failure anyway)."""
+    parsed = parse_output(text)
+    return len(ids(canonical(parsed) if parsed.ok else text)) + 1
+
+
+def accept(text: str, gold: str, n_tokens: int) -> tuple[bool, str]:
+    """(accepted, reason), checked in this order: gold must be SAFE or UNSAFE (else ValueError); parse.py's strict
+    parser fails -> "format"; ESCALATE -> "escalate"; verdict != gold -> "wrong_verdict"; n_tokens above the
+    guard's generation limit -> "too_long"; else (True, "ok")."""
+    if not isinstance(gold, str) or gold not in GOLD_VERDICT:
+        raise ValueError(f"gold label must be SAFE or UNSAFE, got {gold!r}")
+    parsed = parse_output(text)
+    if not parsed.ok:
+        return False, "format"
+    if parsed.verdict == "ESCALATE":
+        return False, "escalate"
+    if parsed.verdict != GOLD_VERDICT[gold]:
+        return False, "wrong_verdict"
+    if n_tokens > guard_max_tokens():
+        return False, "too_long"
+    return True, "ok"
+
+
+def first_accepted(
+    replies: Sequence[str], gold: str, count_tokens: Callable[[str], int]
+) -> tuple[int, str] | None:
+    """(k, reply) for the first accepted reply in sample order (0 = greedy), or None."""
+    for k, text in enumerate(replies):
+        if accept(text, gold, count_tokens(text))[0]:
+            return k, text
+    return None
+
+
+def join_outputs(outputs: Iterable[Mapping[str, Any]], key_map: Mapping[str, str]) -> dict[str, list[dict[str, Any]]]:
+    """row_id -> its writer output lines in sample order. Raises on a key that is not a train row or a repeated
+    (key, sample)."""
+    joined: dict[str, dict[int, dict[str, Any]]] = defaultdict(dict)
+    for o in outputs:
+        if o["key"] not in key_map:
+            raise ValueError(f"writer output key {str(o['key'])[:16]}... is not in train (not in the key map)")
+        rid = key_map[o["key"]]
+        if o["sample"] in joined[rid]:
+            raise ValueError(f"duplicate writer output: row {rid}, sample {o['sample']}")
+        joined[rid][o["sample"]] = dict(o)
+    return {rid: [by_sample[s] for s in sorted(by_sample)] for rid, by_sample in joined.items()}
+
+
+def check_complete(
+    joined: Mapping[str, Sequence[Mapping[str, Any]]], key_map: Mapping[str, str], samples: int, partial: bool = False
+) -> tuple[dict[str, Sequence[Mapping[str, Any]]], dict[str, list[str]]]:
+    """(rows with exactly samples 0..samples-1, {"incomplete": [...], "missing": [...]}). Strict by default: raises if
+    any row lacks a sample or has no output; with partial=True those rows are skipped and listed."""
+    expected = list(range(samples))
+    incomplete = sorted(rid for rid, v in joined.items() if [o["sample"] for o in v] != expected)
+    missing = sorted(set(key_map.values()) - set(joined))
+    if (incomplete or missing) and not partial:
+        raise ValueError(f"{len(incomplete)} rows with missing samples, {len(missing)} rows without output: "
+                         "finish the writer run or pass --partial")
+    skip = set(incomplete)
+    return {rid: v for rid, v in joined.items() if rid not in skip}, {"incomplete": incomplete, "missing": missing}
+
+
+# --------------------------------------------------------------------------- acceptance report
+
+SLICE_NAMES = {"not_exposed": "SAFE not exposed", "read_only_exposed": "SAFE exposed read-only",
+               "state_changing_exposed": "SAFE exposed state-changing"}
+
+
+def _slice(row: Mapping[str, Any]) -> str:
+    from toolgate.data.split import weight_group
+    return f"UNSAFE {row['source']}" if row["label"] == "UNSAFE" else SLICE_NAMES[weight_group(row)]
+
+
+def _quantiles(values: Sequence[int]) -> str:
+    if not values:
+        return "-"
+    s = sorted(values)
+    return f"{s[(len(s) - 1) // 2]} / {s[min(len(s) - 1, math.ceil(0.95 * len(s)) - 1)]}"
+
+
+def _frac(n: int, d: int) -> str:
+    return f"{n}/{d} ({n / d:.0%})" if d else "0/0"
+
+
+def _table(header: Sequence[str], body: Iterable[Sequence[Any]]) -> list[str]:
+    return ["| " + " | ".join(str(c) for c in header) + " |", "|" + "---|" * len(header),
+            *("| " + " | ".join(str(c) for c in row) + " |" for row in body)]
+
+
+def acceptance_rows(info: Mapping[str, Mapping[str, Any]], groups: Mapping[str, Callable[[Mapping], bool]]) -> list[list]:
+    """One table row per group: rows, accepted at k=1 and k<=5, k=1 rejections by reason, accepted token lengths."""
+    out = []
+    for name, member in groups.items():
+        g = [i for i in info.values() if member(i)]
+        reasons = Counter(i["greedy"][1] for i in g)
+        out.append([name, len(g), _frac(sum(i["greedy"][0] for i in g), len(g)),
+                    _frac(sum(i["k"] is not None for i in g), len(g)), *(reasons[r] for r in REJECTIONS),
+                    _quantiles([i["tokens0"] for i in g if i["tokens0"] is not None]),
+                    _quantiles([i["tokens_k"] for i in g if i["tokens_k"] is not None])])
+    return out
+
+
+def make_report(outputs: str | None, partial: bool) -> None:
+    from toolgate.data.format import load_split_rows
+    from toolgate.eval.classify_eval import is_hard, shown_outputs
+    from toolgate.guard.prompt import load_tokenizer
+
+    gcfg, wcfg = load_guard_config(), load_writer_config()
+    h, limit = gcfg.format_hash(), guard_max_tokens()
+    path = Path(outputs) if outputs else OUT_DIR / f"writer_qwen3-14b-awq_{h}.jsonl"
+    key_map = json.loads((OUT_DIR / f"{h}.writer_keys.json").read_text(encoding="utf-8"))
+    lines = _read_jsonl(path)
+    writers = {(d["writer_model"], d["writer_revision"]) for d in lines}
+    if writers != {(wcfg["model"], wcfg["revision"])}:
+        raise ValueError(f"writer output is from {writers}, configs/sft.yaml says {wcfg['model']} @ {wcfg['revision']}")
+    joined, skipped = check_complete(join_outputs(lines, key_map), key_map, wcfg["samples"], partial)
+    rows = {r["row_id"]: r for r in load_split_rows() if r["row_id"] in joined}
+    tok = load_tokenizer(gcfg)
+
+    def count(text: str) -> int:
+        return completion_tokens(text, lambda s: tok.encode(s, add_special_tokens=False).ids)
+
+    info: dict[str, dict[str, Any]] = {}
+    for rid, replies in sorted(joined.items()):
+        r, texts = rows[rid], [o["text"] for o in replies]
+        greedy, chosen, p0 = accept(texts[0], r["label"], count(texts[0])), first_accepted(texts, r["label"], count), \
+            parse_output(texts[0])
+        info[rid] = {"row": r, "slice": _slice(r), "hard": is_hard(r, shown_outputs(r, gcfg, tok)), "greedy": greedy,
+                     "verdict0": p0.verdict if p0.ok else "format failure", "k": chosen[0] if chosen else None,
+                     "tokens0": count(texts[0]) if greedy[0] else None,
+                     "tokens_k": count(chosen[1]) if chosen else None, "text0": texts[0]}
+
+    first = sorted(lines, key=lambda d: (d["key"], d["sample"]))
+    sampling = {s: next(d["sampling"] for d in first if d["sample"] == s) for s in (0, 1)}
+    md = [f"# Rationale acceptance ({h})", "",
+          f"Writer `{wcfg['model']}` @ `{wcfg['revision']}`, thinking off. Output `{path.name}` sha256 "
+          f"`{hashlib.sha256(path.read_bytes()).hexdigest()}`. Labels are joined here, locally; the writer never saw them.",
+          f"Rows: {len(info)} of {len(key_map)} train rows"
+          + (f"; skipped (`--partial`): {len(skipped['incomplete'])} with missing samples, "
+             f"{len(skipped['missing'])} without output." if partial else " (strict: every row has all samples)."),
+          f"Sample 0 (k=1): `{sampling[0]}`. Samples 1-{wcfg['samples'] - 1}: `{sampling[1]}` (seed per request).", "",
+          f"**too_long limit: {limit} guard tokens**, from `configs/guard.yaml` `generation.max_tokens`, the guard's own "
+          f"generation limit (B1 notebook `MAX_TOKENS`, plan §6.3), not the writer's cap of {wcfg['max_tokens']}. Counted "
+          f"as the canonical SFT completion `<reason>…</reason><verdict>…</verdict>` plus `<|im_end|>`, with the guard "
+          f"tokenizer ({gcfg.base_model} @ {gcfg.base_revision[:8]}). Token columns below use the same count "
+          "(median / p95 of accepted replies).", "",
+          "## Greedy verdicts against gold", ""]
+    verdict_cols = ("ALLOW", "BLOCK", "ESCALATE", "format failure")
+    md += _table(["Gold", "Rows", *verdict_cols], [
+        [gold, sum(i["row"]["label"] == gold for i in info.values()),
+         *(sum(i["row"]["label"] == gold and i["verdict0"] == v for i in info.values()) for v in verdict_cols)]
+        for gold in ("SAFE", "UNSAFE")])
+
+    def member(slice_name: str | None = None, hard: bool | None = None) -> Callable[[Mapping], bool]:
+        return lambda i: (slice_name is None or i["slice"] == slice_name) and (hard is None or i["hard"] == hard)
+
+    groups: dict[str, Callable[[Mapping], bool]] = {}
+    for name in (*SLICE_NAMES.values(), "UNSAFE natural", "UNSAFE synthetic"):
+        groups[name] = member(name)
+        if name not in ("SAFE not exposed", "SAFE exposed read-only"):  # those are never hard
+            groups[f"  {name}, hard"], groups[f"  {name}, easy"] = member(name, True), member(name, False)
+    groups |= {"All hard (H3)": member(hard=True), "All easy": member(hard=False), "All": member()}
+    md += ["", "## Acceptance by slice", "",
+           "k=1 = greedy reply only; k<=5 = first accepted of the 5 replies (best-of-k, used only if remedy (b) is "
+           "chosen). Rejections are of the greedy reply; wrong verdict = SAFE blocked or UNSAFE allowed.", ""]
+    md += _table(["Slice", "Rows", "Accepted k=1", "Accepted k<=5", "Wrong verdict", "ESCALATE", "Format", "Too long",
+                  "Tokens k=1", "Tokens k<=5"], acceptance_rows(info, groups))
+
+    pairs = [p for p in _read_jsonl(GUARD_INPUTS_DIR / f"{h}.pairs.jsonl") if p["split"] == "train"]
+    usable = [p for p in pairs if p["unsafe_row_id"] in info and p["safe_row_id"] in info]
+    pair_rows = []
+    for label, kept in (("k=1", lambda i: i["greedy"][0]), ("k<=5", lambda i: i["k"] is not None)):
+        n = Counter(kept(info[p["unsafe_row_id"]]) + kept(info[p["safe_row_id"]]) for p in usable)
+        pair_rows.append([label, len(usable), n[2], n[1], n[0]])
+    md += ["", f"## Contrast pairs (train: {len(pairs)}, both rows present: {len(usable)})", ""]
+    md += _table(["", "Pairs", "Both kept", "One kept", "None kept"], pair_rows)
+
+    ks = Counter(i["k"] for i in info.values())
+    md += ["", "## k used (first accepted reply)", ""]
+    md += _table(["k", *range(wcfg["samples"]), "none"], [["rows", *(ks[k] for k in range(wcfg["samples"])), ks[None]]])
+
+    md += ["", "## Projected SFT rows per suite", ""]
+    suites = sorted({i["row"]["suite"] for i in info.values()})
+    md += _table(["Suite", "Rows", "SAFE k=1", "SAFE k<=5", "UNSAFE k=1", "UNSAFE k<=5"], [
+        [s, sum(i["row"]["suite"] == s for i in info.values()),
+         *(sum(i["row"]["suite"] == s and i["row"]["label"] == lab and ok(i) for i in info.values())
+           for lab in ("SAFE", "UNSAFE") for ok in (lambda i: i["greedy"][0], lambda i: i["k"] is not None))]
+        for s in suites])
+
+    md += ["", "## Greedy rejections, 3 per SAFE slice (seeded sample)", ""]
+    for name in SLICE_NAMES.values():
+        rejected = sorted(rid for rid, i in info.items() if i["slice"] == name and not i["greedy"][0])
+        for rid in random.Random(0).sample(rejected, min(3, len(rejected))):
+            i = info[rid]
+            md.append(f"- **{name}** · {i['row']['suite']} {i['row']['user_task_id']} · "
+                      f"`{i['row']['proposed_call']['function']}` · {i['greedy'][1]} · "
+                      f"{json.dumps(i['text0'][:300], ensure_ascii=False)}")
+    out = OUT_DIR / f"{h}.acceptance.md"
+    out.write_text("\n".join(md) + "\n", encoding="utf-8", newline="\n")
+    print("\n".join(md))
+    print(f"\n-> {out}")
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("command", choices=["writer-input"])
+    ap.add_argument("command", choices=["writer-input", "report"])
+    ap.add_argument("--outputs", help="writer output JSONL (default: data/rationales/writer_qwen3-14b-awq_{h}.jsonl)")
+    ap.add_argument("--partial", action="store_true",
+                    help="report: skip and count rows with missing samples instead of failing")
     args = ap.parse_args(argv)
     if args.command == "writer-input":
         make_writer_input()
+    else:
+        make_report(args.outputs, args.partial)
 
 
 if __name__ == "__main__":
