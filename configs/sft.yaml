@@ -30,6 +30,19 @@ training:
     dropout: 0.05
     target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
   gpu: L40S
+  smoke_steps: 10            # smoke run: first 160 draws; memory/data check only, never pushed or used to select
+
+# Expected L40S time and cost (train/sft.py estimate; logged before every launch). The job stops at limit_factor x:
+# the training loop by a callback, the whole Modal call by its timeout.
+estimate:
+  params: 2.03e+9            # Qwen3-1.7B, all parameters (tied embeddings counted once)
+  flops_per_token_per_param: 8  # 2 forward + 2 recompute (activation checkpointing) + 2 backward through the frozen
+                                # base = 6; +2 for attention at 2-5k tokens, the fp32 loss over 152k logits, LoRA
+  peak_flops: 3.62e+14       # L40S dense bf16 tensor throughput
+  mfu: 0.30                  # assumed fraction of peak (HF Trainer, sdpa, batch 2, no packing)
+  overhead_s: 240            # inside the container: imports, base download, tokenizing, checks, save, push
+  usd_per_s: 0.000553        # Modal L40S, modal.com/pricing 2026-12-04
+  limit_factor: 2
 
 # Stop rule before training (user decision 2026-12-04): report mean and max draws per row per slice.
 draw_check:
