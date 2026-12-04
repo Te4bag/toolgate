@@ -32,6 +32,8 @@ train = [
     "huggingface_hub==2.5.0",
     "wandb==0.31.3",
     "tokenizers==0.23.3",
+    "safetensors==0.8.0",
+    "numpy==2.5.5",
 ]
 
 [tool.setuptools.packages.find]

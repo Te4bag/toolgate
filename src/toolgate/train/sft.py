@@ -28,6 +28,7 @@ from toolgate.guard.chat import ASSISTANT_PREFIX, prompt_ids, render_prompt
 VARIANTS = ("m1", "m1v")
 REPO_NAMES = {"m1": "toolgate-m1-v1", "m1v": "toolgate-m1v-v1"}
 TRAIN_LIBS = ("torch", "transformers", "trl", "peft", "accelerate", "datasets", "huggingface_hub", "wandb",
+              "safetensors", "numpy",
               "tokenizers")
 
 # vLLM 0.34.0 LoRA serving (docs/decisions.md 2026-12-04; citations in the step D notes):
@@ -459,9 +460,68 @@ def push(out_dir: str, repo_name: str, token: str) -> str:
     return repo_id
 
 
-def run(variant: str, data: bytes, meta: Mapping[str, Any], out_root: str, smoke: bool,
-        hf_token: str | None) -> dict[str, Any]:
-    """Container side: checks, training, adapter checks, run config + card, push (full runs only).
+def adapter_tensor_names(path: str | Path) -> list[str]:
+    """Tensor names of a safetensors file. framework="numpy" needs no torch (CPU image); the safetensors package
+    imports numpy itself (safetensors/__init__.pyi:154-176 safe_open, :261 keys)."""
+    from safetensors import safe_open
+
+    with safe_open(str(path), framework="numpy") as f:
+        return list(f.keys())
+
+
+SAVED_FILES = ("adapter_config.json", "adapter_model.safetensors", "run_config.json", "README.md",
+               "requirements-modal.lock")
+
+
+def check_saved(run_dir: str | Path, n_layers: int) -> tuple[dict[str, Any], list[str]]:
+    """A trained adapter folder on the volume, before upload: all files present, a full (not smoke) run, and the
+    vLLM 0.34.0 LoRA check on its config and tensor names. Returns (run_config, problems)."""
+    run_dir = Path(run_dir)
+    missing = [f for f in SAVED_FILES if not (run_dir / f).is_file()]
+    if missing:
+        return {}, [f"{run_dir.name}: missing {missing}"]
+    run_cfg = json.loads((run_dir / "run_config.json").read_text(encoding="utf-8"))
+    meta = run_cfg["meta"]
+    problems = []
+    if meta["smoke"] or run_cfg["result"]["smoke"]:
+        problems.append(f"{run_dir.name} is a smoke run; smoke adapters are never pushed")
+    if meta["run_name"] != run_dir.name or meta["variant"] not in VARIANTS:
+        problems.append(f"{run_dir.name}: run_config names {meta['run_name']} / {meta['variant']}")
+    adapter_cfg = json.loads((run_dir / "adapter_config.json").read_text(encoding="utf-8"))
+    problems += vllm_lora_problems(adapter_cfg)
+    problems += adapter_weight_problems(adapter_tensor_names(run_dir / "adapter_model.safetensors"),
+                                        meta["training"]["lora"]["target_modules"], n_layers)
+    return run_cfg, problems
+
+
+def push_saved(run_dir: str | Path, token: str, cache_dir: str | None) -> dict[str, Any]:
+    """CPU side (online): check a saved full-run adapter folder, record push.json, upload it to the variant's
+    private repo (refuses a repo that already has files). n_layers comes from the pinned base's config.json."""
+    from huggingface_hub import hf_hub_download
+
+    run_dir = Path(run_dir)
+    pre_cfg = json.loads((run_dir / "run_config.json").read_text(encoding="utf-8"))["meta"]
+    base_cfg = hf_hub_download(pre_cfg["base_model"], "config.json", revision=pre_cfg["base_revision"],
+                               cache_dir=cache_dir, token=token)
+    n_layers = json.loads(Path(base_cfg).read_text(encoding="utf-8"))["num_hidden_layers"]
+    run_cfg, problems = check_saved(run_dir, n_layers)
+    if problems:
+        raise RuntimeError(f"not pushed: {problems}")
+    meta = run_cfg["meta"]
+    record = {"run_name": meta["run_name"], "variant": meta["variant"], "git_sha": meta["git_sha"],
+              "adapter_sha256": file_sha256(run_dir / "adapter_model.safetensors"),
+              "pushed_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    (run_dir / "push.json").write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+    start = time.monotonic()
+    record["repo_id"] = push(str(run_dir), REPO_NAMES[meta["variant"]], token)
+    record["push_s"] = round(time.monotonic() - start)
+    (run_dir / "push.json").write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")  # kept on the volume
+    return {"push": record, "run_config": run_cfg}
+
+
+def run(variant: str, data: bytes, meta: Mapping[str, Any], out_root: str, smoke: bool) -> dict[str, Any]:
+    """GPU container: checks, training, adapter checks, run config + card. No upload here: the container is
+    offline (HF_HUB_OFFLINE); the launcher pushes full runs from the CPU function `push_adapter` (push_saved).
     The base model comes from the cache volume with HF downloads off (HF_HUB_OFFLINE in the image)."""
     import os
     import platform
@@ -473,7 +533,6 @@ def run(variant: str, data: bytes, meta: Mapping[str, Any], out_root: str, smoke
     os.environ["WANDB_BASE_URL"] = meta["wandb"]["base_url"]  # pinned host, set before wandb is imported
     import torch
     import wandb
-    from safetensors import safe_open
     from transformers import AutoTokenizer
 
     versions = {k: version(k) for k in TRAIN_LIBS}
@@ -520,8 +579,7 @@ def run(variant: str, data: bytes, meta: Mapping[str, Any], out_root: str, smoke
     trainer.model.save_pretrained(out_dir)
 
     adapter_cfg = json.loads(Path(out_dir, "adapter_config.json").read_text(encoding="utf-8"))
-    with safe_open(f"{out_dir}/adapter_model.safetensors", "pt") as f:
-        keys = list(f.keys())
+    keys = adapter_tensor_names(f"{out_dir}/adapter_model.safetensors")
     problems = vllm_lora_problems(adapter_cfg) + adapter_weight_problems(
         keys, t["lora"]["target_modules"], model.config.num_hidden_layers)
     if problems:
@@ -548,12 +606,6 @@ def run(variant: str, data: bytes, meta: Mapping[str, Any], out_root: str, smoke
     Path(out_dir, "README.md").write_text(model_card(meta, result), encoding="utf-8")
     wandb.finish()
     timings["save_s"] = round(time.monotonic() - mark)
-    mark = time.monotonic()
-    if not smoke:
-        if not hf_token:
-            raise RuntimeError("HF_TOKEN missing; adapter kept on the volume only")
-        result["repo_id"] = push(out_dir, REPO_NAMES[variant], hf_token)
-    timings["push_s"] = round(time.monotonic() - mark)
     timings["run_s"] = round(time.monotonic() - t_run)
     result["timings"] = timings  # train_s is separate; recalibrates estimate.overhead_s
     return result

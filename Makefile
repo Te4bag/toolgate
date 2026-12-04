@@ -7,7 +7,7 @@ export PYTHONUTF8 := 1
 # Modal job scripts (train-sft, train-grpo, guard serving) live here.
 MODAL_JOBS := modal_jobs
 
-.PHONY: help install lock data writer-input rationale-report sft-data sft-estimate train-sft train-grpo eval serve test
+.PHONY: help install lock data writer-input rationale-report sft-data sft-estimate train-sft push-sft train-grpo eval serve test
 
 help:
 	@echo "Targets:"
@@ -19,6 +19,7 @@ help:
 	@echo "  sft-data    SFT rows and the M1 / M1v draw files (Day 5)"
 	@echo "  sft-estimate  local preflight + expected L40S time/cost (VARIANT=m1|m1v, SMOKE=1); launches nothing"
 	@echo "  train-sft   SFT on Modal L40S (VARIANT=m1|m1v, SMOKE=1)  (Day 5; needs a clean git tree)"
+	@echo "  push-sft    upload a finished run from the Modal volume (RUN=<run_name>); CPU only"
 	@echo "  train-grpo  GRPO runs (M2/M3/M4)                        (Day 6-8)"
 	@echo "  eval        classifier + end-to-end evaluation          (Day 4/9/10)"
 	@echo "  serve       FastAPI service                             (Day 11)"
@@ -51,6 +52,9 @@ sft-estimate:
 
 train-sft:
 	$(PY) -m modal run $(MODAL_JOBS)/sft_job.py --variant $(VARIANT) $(if $(SMOKE),--smoke,)
+
+push-sft:
+	$(PY) -m modal run $(MODAL_JOBS)/sft_job.py --push-only $(RUN)
 
 train-grpo:
 	@echo "train-grpo: not implemented yet (Day 6-8; will run $(MODAL_JOBS)/grpo_job.py)"

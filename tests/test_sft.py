@@ -156,11 +156,31 @@ def test_one_step_trains_lora_and_adapter_passes_vllm_check(tok, tmp_path):
     cfg = json.loads((out / "adapter_config.json").read_text(encoding="utf-8"))
     assert sft.vllm_lora_problems(cfg) == []
     assert cfg["revision"] == GCFG.base_revision
-    from safetensors import safe_open
-    with safe_open(str(out / "adapter_model.safetensors"), "pt") as f:
-        keys = list(f.keys())
+    keys = sft.adapter_tensor_names(out / "adapter_model.safetensors")
     assert sft.adapter_weight_problems(keys, TCFG["lora"]["target_modules"], 2) == []
     assert sft.adapter_weight_problems([*keys, "base_model.model.lm_head.weight"], TCFG["lora"]["target_modules"], 2)
+
+    # push gate (push_saved): a full run's folder passes; smoke, missing files, wrong name or a bad config do not
+    run_dir = tmp_path / "m1-test"
+    out.rename(run_dir)
+    meta = {"run_name": "m1-test", "variant": "m1", "smoke": False, "training": TCFG}
+    def write_run(meta, result):  # noqa: E306
+        (run_dir / "run_config.json").write_text(json.dumps({"meta": meta, "result": result}), encoding="utf-8")
+    write_run(meta, {"smoke": False})
+    # PEFT's save_pretrained writes its own README.md; run() overwrites it with model_card() afterwards
+    assert sft.check_saved(run_dir, 2)[1] == [f"m1-test: missing {['requirements-modal.lock']}"]
+    (run_dir / "README.md").write_text("card", encoding="utf-8")
+    (run_dir / "requirements-modal.lock").write_text("x==1\n", encoding="utf-8")
+    run_cfg, problems = sft.check_saved(run_dir, 2)
+    assert problems == [] and run_cfg["meta"]["variant"] == "m1"
+    assert sft.check_saved(run_dir, 3)[1]                                  # a layer missing from the adapter
+    write_run({**meta, "smoke": True}, {"smoke": True})
+    assert any("smoke" in p for p in sft.check_saved(run_dir, 2)[1])
+    write_run({**meta, "run_name": "m1v-test"}, {"smoke": False})
+    assert sft.check_saved(run_dir, 2)[1]
+    write_run(meta, {"smoke": False})
+    (run_dir / "adapter_config.json").write_text(json.dumps({**cfg, "r": 32}), encoding="utf-8")
+    assert any("max_lora_rank" in p for p in sft.check_saved(run_dir, 2)[1])
 
 
 def test_vllm_lora_problems_cases():

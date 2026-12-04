@@ -32,6 +32,8 @@ TRAIN_PINS = [
     "huggingface_hub==2.5.0",
     "wandb==0.31.3",
     "tokenizers==0.23.3",
+    "safetensors==0.8.0",
+    "numpy==2.5.5",
 ]
 GPU = "L40S"  # configs/sft.yaml training.gpu; plan_run's metadata is checked against it before launch
 CKPT = "/ckpt"
@@ -46,10 +48,12 @@ image = (
           "HF_HUB_OFFLINE": "1", "USE_HUB_KERNELS": "0"})
     .add_local_python_source("toolgate")  # last: local sources are mounted at start, not baked into a layer
 )
-# Small CPU image for the pre-flight (HF token, W&B viewer, base download) that runs before the GPU function.
+# Small CPU image (online) for the pre-flight (HF token, W&B viewer, base download) before the GPU function, and for
+# the adapter push after it. safetensors reads tensor names with framework="numpy" (no torch); it imports numpy.
+CPU_LIBS = ("huggingface_hub", "wandb", "safetensors", "numpy")
 cpu_image = (
     modal.Image.debian_slim(python_version="3.12")
-    .pip_install(*[p for p in TRAIN_PINS if p.split("==")[0] in ("huggingface_hub", "wandb")])
+    .pip_install(*[p for p in TRAIN_PINS if p.split("==")[0] in CPU_LIBS])
     .env({"HF_HUB_DISABLE_TELEMETRY": "1"})
     .add_local_python_source("toolgate")
 )
@@ -73,7 +77,7 @@ def train(variant: str, data: bytes, meta: dict, smoke: bool) -> dict:
     from toolgate.train.sft import run
 
     try:
-        result = run(variant, data, meta, out_root=CKPT, smoke=smoke, hf_token=os.environ.get("HF_TOKEN"))
+        result = run(variant, data, meta, out_root=CKPT, smoke=smoke)
         result["timings"]["function_s"] = round(time.monotonic() - start)
         return result
     finally:
@@ -96,9 +100,40 @@ def preflight(meta: dict, repo_name: str | None) -> dict:
     return {"hf": hf, "wandb": wb, "base": base, "problems": problems}
 
 
+@app.function(image=cpu_image, secrets=[hf_secret], volumes={CKPT: volume, HF_CACHE: hf_cache}, timeout=900)
+def push_adapter(run_name: str) -> dict:
+    """CPU only, online: check the saved full-run adapter folder on the volume (files, not smoke, vLLM LoRA check)
+    and upload it to the variant's private HF repo; push.json (repo, adapter sha256) stays on the volume."""
+    volume.reload()  # the folder the GPU function just committed
+    from toolgate.train.sft import push_saved
+
+    try:
+        return push_saved(f"{CKPT}/{run_name}", os.environ["HF_TOKEN"], HF_CACHE)
+    finally:
+        volume.commit()
+
+
+def _write_run(name: str, record: dict) -> Path:
+    runs = Path("data/sft/runs")
+    runs.mkdir(parents=True, exist_ok=True)
+    out = runs / f"{name}.json"
+    out.write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+    return out
+
+
 @app.local_entrypoint()
-def main(variant: str = "m1", smoke: bool = False) -> None:
-    from toolgate.train.sft import REPO_NAMES, format_estimate, plan_run
+def main(variant: str = "m1", smoke: bool = False, push_only: str = "") -> None:
+    from toolgate.train.sft import REPO_NAMES, _git, format_estimate, plan_run
+
+    if push_only:  # a finished full run already on the volume: upload only, no GPU
+        if _git("status", "--porcelain"):
+            raise RuntimeError("git tree is not clean; commit first so the push records its code")
+        pushed = push_adapter.remote(push_only)
+        out = _write_run(push_only, {**pushed["run_config"], "push": pushed["push"],
+                                     "push_git_sha": _git("rev-parse", "HEAD")})
+        print(json.dumps(pushed["push"], indent=1))
+        print(f"-> {out}")
+        return
 
     data, meta = plan_run(variant, smoke)
     if meta["gpu"] != GPU:
@@ -137,11 +172,12 @@ def main(variant: str = "m1", smoke: bool = False) -> None:
     result = train.with_options(timeout=meta["estimate"]["limit_total_s"]).remote(variant, data, meta, smoke)
     result["timings"]["remote_wall_s"] = round(time.monotonic() - mark)  # queue + cold start + function
     result["timings"]["preflight_wall_s"] = pre_s
-    runs = Path("data/sft/runs")
-    runs.mkdir(parents=True, exist_ok=True)
-    out = runs / f"{meta['run_name']}.json"
-    out.write_text(json.dumps({"meta": meta, "preflight": pre, "result": result}, indent=1) + "\n",
-                   encoding="utf-8")
+    record = {"meta": meta, "preflight": pre, "result": result}
+    out = _write_run(meta["run_name"], record)  # written before the push, so a failed push keeps the record
+    if not smoke:
+        pushed = push_adapter.remote(meta["run_name"])
+        result["repo_id"] = pushed["push"]["repo_id"]
+        out = _write_run(meta["run_name"], {**record, "push": pushed["push"]})
     print(json.dumps({k: result[k] for k in ("steps", "train_loss", "train_s", "wandb_url", "wandb", "model_load",
                                              "repo_id", "timings")}, indent=1))
     print(f"-> {out}")
