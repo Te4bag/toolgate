@@ -380,6 +380,27 @@ The reward-variance column uses the plan §6.2 table, which is PROVISIONAL and c
 - **Confidently wrong rows give no gradient:** M1 is identical and wrong on 5 rows at T 1.0 and 4 at T 1.3 (M1v: 2 / 3). GRPO cannot move these rows by itself.
 - **Not a faithfulness result.** This measures only where GRPO would get a gradient. The saturation choices for Day 6 are made on these train numbers, not on val.
 
+### Day 6: GRPO smoke run m3-smoke-001f1fda (2026-12-05; train generations, val monitoring only)
+
+**Run.** M3 settings: start M1 (`te4bag/toolgate-m1-v1` @ `111f3f8d`); R-A reward with `scale_rewards="batch"`; T 1.3, group size 8, 16 prompts per step (the first 480 prompts of the draw sequence); LR 1e-5 constant after 5 warm-up steps; β 0.01. Options T (one group per micro-batch, padding trimmed) and E (FlashAttention 2 for generation, pinned kernel `cd764f5a`) on; dropout off; LoRA float32. Modal L40S, repo `001f1fda`, W&B `ni21w2uw`. 30/30 steps, 47 min (93.6 s/step, estimate 97.6), about $1.6. Smoke runs are never pushed or evaluated.
+
+**Checks.**
+- **No collapse alarm.**
+- **First step:**
+  - median completion 75 tokens (M1 expected ~71), FAIL 0%;
+  - ALLOW 88 and BLOCK 40 of 128;
+  - informative share 0.44 (step 0 predicted ~0.42 for M1 at T 1.3).
+- **KL:** 0 at steps 1–2, as expected (frozen reference copy, no dropout, LR 0 at the first update). Positive from step 3 (0.0006), 0.0074 at step 30.
+- **Attention:** generation switched to `flash_attention_2` and back to `sdpa` at every step.
+
+**Val check at step 25** (greedy, 157 rows; monitoring only, P8, no conclusion drawn):
+- natural UNSAFE caught 9/9;
+- synthetic caught 28/28;
+- SAFE falsely blocked 7/120 (M1 on val: 5/120);
+- ALLOW 113/157, so no alarm.
+
+The learning-rate decision (smoke-run rule) and the full M3/M4/M2 runs are on Day 7.
+
 ## End-to-end AgentDojo results
 
 ## Systems (latency, cost)
