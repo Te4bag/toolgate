@@ -16,8 +16,9 @@ Label-free on Kaggle: both input files hold only {key, messages, n_tokens} rows 
 seeded shuffled order; no row_id (synthetic ones end in "#syn", benign ones name no injection task), no label, no split
 name. Val is sampled in full, so no label-dependent key list exists. Labels are joined here, locally.
 
-Sealing (hard asserts in the notebook): the adapter server gets only val keys; the B1 server gets only the base model;
-every request passes `request_problem`; at the end the output key sets are checked (`end_problems`).
+Sealing (hard asserts in the notebook): the adapter server gets only val keys (request_problem's adapter keys);
+the B1 server gets only the base model; every request passes `request_problem`; at the end the output key sets are
+checked (`end_problems`).
 """
 
 from __future__ import annotations
@@ -130,15 +131,16 @@ def row_seed(key: str, variant: str) -> int:
 # --------------------------------------------------------------------------- sealing
 
 
-def request_problem(server: str, model: str, key: str, val_keys: Iterable[str], eval_keys: Iterable[str],
+def request_problem(server: str, model: str, key: str, adapter_keys: Iterable[str], eval_keys: Iterable[str],
                     base_model: str) -> str | None:
-    """Why a request must not be sent; None if it may. The LoRA server serves only the two adapters and only on val
-    keys; the B1 server serves only the base model, on eval keys."""
+    """Why a request must not be sent; None if it may. The LoRA server serves only the two adapters and only on the
+    adapter keys (step E: val; Day 6 step 0, eval/grpo_signal.py: the train pool, with no eval keys); the B1 server
+    serves only the base model, on eval keys."""
     if server == "lora":
         if model not in VARIANTS:
             return f"model {model!r} on the LoRA server (only {VARIANTS})"
-        if key not in val_keys:
-            return f"{model} request for a non-val key {key[:12]}"
+        if key not in adapter_keys:
+            return f"{model} request for a key outside the adapter keys {key[:12]}"
         return None
     if server == "b1":
         if model != base_model:
