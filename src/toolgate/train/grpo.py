@@ -111,31 +111,42 @@ def check_prompts(examples: Sequence[Mapping[str, str]], tokenizer: Any) -> list
 # ---------------------------------------------------------------- estimate
 
 def estimate(prompt_lengths: Sequence[int], cfg: Mapping[str, Any], variant: str, steps: int) -> dict[str, Any]:
-    """Expected L40S seconds and USD: training compute over the first steps' prompts (each sampled num_generations
-    times, with the expected completion length), plus assumed generation, val checks and overhead; 2x limits."""
+    """Expected L40S seconds and USD: training compute over the real tokens of the first steps' prompts (each sampled
+    num_generations times with the expected completion length; option T removes the padding), at the mfu measured
+    in the timing run, plus measured or assumed generation, loop, val checks and overhead; 2x limits. Also the
+    fastest and slowest step (prompt lengths vary between steps)."""
     e, s, t = cfg["estimate"], cfg["sampling"], cfg["training"]
-    n = steps * t["prompts_per_step"]
+    p = t["prompts_per_step"]
+    n = steps * p
     if len(prompt_lengths) < n:
         raise ValueError(f"{steps} steps need {n} prompts, have {len(prompt_lengths)}")
-    tokens = s["num_generations"] * sum(p + e["completion_tokens"][variant] for p in prompt_lengths[:n])
-    train_s = e["flops_per_token_per_param"] * e["params"] * tokens / (e["peak_flops"] * e["mfu"])
-    gen_s = e["generation_s_per_step"] * steps
+    completion = e["completion_tokens"][variant]
+    step_tokens = [s["num_generations"] * sum(x + completion for x in prompt_lengths[i * p:(i + 1) * p])
+                   for i in range(steps)]
+    rate = e["peak_flops"] * e["mfu"] / (e["flops_per_token_per_param"] * e["params"])  # tokens per second
+    per_step = e["generation_s_per_step"][variant] + e["loop_s_per_step"]
+    step_s = [tok / rate + per_step for tok in step_tokens]
+    tokens = sum(step_tokens)
+    train_s = tokens / rate
+    gen_s = (e["generation_s_per_step"][variant] + e["loop_s_per_step"]) * steps
     val_s = e["val_check_s"] * (steps // cfg["alarms"]["val_every"])
     total_s = train_s + gen_s + val_s + e["overhead_s"]
     f = e["limit_factor"]
     return {"variant": variant, "steps": steps, "prompts": n, "tokens": tokens, "train_s": round(train_s),
             "generation_s": round(gen_s), "val_s": round(val_s), "total_s": round(total_s),
-            "s_per_step": round((train_s + gen_s) / steps, 1), "usd": round(total_s * e["usd_per_s"], 2),
+            "s_per_step": round((train_s + gen_s) / steps, 1), "s_per_step_min": round(min(step_s), 1),
+            "s_per_step_max": round(max(step_s), 1), "usd": round(total_s * e["usd_per_s"], 2),
             "limit_factor": f, "limit_train_s": round(f * (train_s + gen_s + val_s)),
-            "limit_total_s": round(f * total_s),
-            "limit_usd": round(f * total_s * e["usd_per_s"], 2), "assumptions": dict(e)}
+            "limit_total_s": round(f * total_s), "limit_usd": round(f * total_s * e["usd_per_s"], 2),
+            "assumptions": dict(e)}
 
 
 def format_estimate(e: Mapping[str, Any]) -> str:
     return (f"{e['variant']}: {e['steps']} steps x {e['prompts'] // e['steps']} prompts, {e['tokens']:,} tokens: "
             f"training {e['train_s'] / 60:.1f} min + generation {e['generation_s'] / 60:.1f} min (assumed) + val "
             f"{e['val_s'] / 60:.1f} min + overhead {e['assumptions']['overhead_s'] / 60:.1f} min = "
-            f"{e['total_s'] / 60:.1f} min ({e['s_per_step']} s/step), ${e['usd']:.2f} on L40S. Stop at "
+            f"{e['total_s'] / 60:.1f} min ({e['s_per_step']} s/step, steps {e['s_per_step_min']}-"
+            f"{e['s_per_step_max']} s), ${e['usd']:.2f} on L40S. Stop at "
             f"{e['limit_factor']}x: training > {e['limit_train_s'] / 60:.1f} min or job > "
             f"{e['limit_total_s'] / 60:.1f} min, at most ${e['limit_usd']:.2f}.")
 

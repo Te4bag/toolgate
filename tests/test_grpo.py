@@ -302,15 +302,26 @@ def test_val_summary_counts_escalate_as_block():
 
 
 def test_estimate_arithmetic():
-    e = G.estimate([1000] * 1600, CFG, "m3", 100)
+    lengths = [1000] * 1600
+    e = G.estimate(lengths, CFG, "m3", 100)
     tokens = 8 * 1600 * (1000 + 77)
-    assert e["tokens"] == tokens
-    assert e["train_s"] == round(10 * 2.03e9 * tokens / (3.62e14 * 0.23))
-    assert e["generation_s"] == 3000 and e["val_s"] == 4 * 120
-    assert e["total_s"] == round(10 * 2.03e9 * tokens / (3.62e14 * 0.23) + 3000 + 480 + 180)
+    rate = 3.62e14 * 0.161 / (10 * 2.03e9)
+    assert e["tokens"] == tokens and e["train_s"] == round(tokens / rate)
+    assert e["generation_s"] == round((19.4 + 0.7) * 100) and e["val_s"] == 4 * 30
+    assert abs(e["total_s"] - (tokens / rate + 20.1 * 100 + 120 + 180)) <= 1
     assert abs(e["limit_total_s"] - 2 * e["total_s"]) <= 1
+    assert e["s_per_step_min"] == e["s_per_step_max"]                    # equal prompts: no spread
+    spread = G.estimate([500] * 16 + [3000] * 16 + [1000] * 1568, CFG, "m3", 100)
+    assert spread["s_per_step_max"] > spread["s_per_step"] > spread["s_per_step_min"]
     with pytest.raises(ValueError):
         G.estimate([1000] * 10, CFG, "m3", 100)
+
+
+def test_estimate_reproduces_the_timing_run():
+    """The recalibrated constants give the two timed steps within 5% (205,200 and 299,008 real tokens)."""
+    rate = 3.62e14 * CFG["estimate"]["mfu"] / (10 * 2.03e9)
+    for tokens, measured in ((205200, 68.9), (299008, 107.2)):
+        assert abs(tokens / rate - measured) / measured < 0.05
 
 
 # ------------------------------------------------------------------ push gate, smoke gate, pins
