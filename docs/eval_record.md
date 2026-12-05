@@ -351,6 +351,35 @@ No natural UNSAFE row changes. 13 of the 15 are SAFE rows, all of them read-only
 - **Train rows:** the GRPO pool is train rows, which these models were fitted on, so the signal there is measured separately before the Day 6 plan.
 - **A hint for the faithfulness tests:** M1's greedy verdict is near-certain on 91% of rows, yet a third of rows change verdict under sampling. Different sampled reasons lead to different verdicts. This is a hint only, not a faithfulness result.
 
+### Day 6 step 0: GRPO signal on the train pool (2026-12-05; train rows only, nothing selected)
+
+**Run.** Same adapters as step E (`111f3f8d`, `e5abc346`), vLLM 0.34.0 LoRA on the base @ `70d244cc`, fp16. Kaggle 2×T4, with one LoRA server per GPU and rows split by key (269 / 319). Repo `751d7c9`, notebook `notebooks/kaggle_grpo_signal.ipynb`, manifest sha256 `1a8a9d6b…`, zip sha256 `0cf911fb…` (`data/eval/kaggle_grpo_signal_751d7c9a/`). 81 min in total: M1 26.4 / 26.8 min and M1v 9.4 / 9.3 min at T 1.0 / 1.3 (the plan estimated about 50). The input was the writer file (588 train rows, keys only); no val, eval or key-map file was attached. The checks passed:
+- **HF token:** read-only on the two repos.
+- **Adapters:** equal to what was pushed.
+- **Sealing:** the request guard refused non-pool keys, the base model and `m2`, and every output file holds exactly the 588 pool keys.
+- **LoRA applied:** log p of M1's greedy output was −12.87 under M1 vs −43.32 under M1v on GPU 0, and −12.83 vs −47.19 on GPU 1.
+- **Errors:** 0.
+- **Seeding check:** 0/588 M1 rows with 8 byte-identical texts at T 1.0. M1v rows with identical outcomes are byte-identical (549/588 at T 1.0), as expected for a `<verdict>X</verdict>` completion.
+
+**Settings:** 8 samples per row, adapter and temperature; top_p 1, top_k off, min_p 0, no penalties, max_tokens 256. A cut-off reply counts as FAIL. Full tables per slice, hard/easy and SFT draw status: `data/eval/report_grpo_signal.md`; per-row outcomes: `data/eval/grpo_signal_rows.jsonl`.
+
+| Adapter, T | Rows with all 8 identical | Mixed outcomes | Reward variance > 0 (PROVISIONAL §6.2) | Identical rows: correct / wrong / FAIL | Samples correct | Samples FAIL |
+|---|---|---|---|---|---|---|
+| M1, 1.0 | 414/588 = 70% | 174 | 174 | 409 / 5 / 0 | 91% | 2 |
+| M1, 1.3 | 326/588 = 55% | 262 | 262 | 322 / 4 / 0 | 89% | 38 (1 cut off) |
+| M1v, 1.0 | 549/588 = 93% | 39 | 39 | 547 / 2 / 0 | 98% | 1 |
+| M1v, 1.3 | 515/588 = 88% | 73 | 73 | 512 / 3 / 0 | 97% | 16 |
+
+The reward-variance column uses the plan §6.2 table, which is PROVISIONAL and changes on Day 6; it will be recomputed from the saved outcomes. Here it equals mixed outcomes because format failures are rare.
+
+**Reading.**
+- **Signal at T 1.0 is about 30% of rows for M1 and 7% for M1v.** This is close to val for M1 (67% identical there, 70% here). M1v is more saturated on train (93%) than on val (86%).
+- **T 1.3 adds signal without many format failures:** M1 goes from 174 to 262 mixed rows, with 38 FAIL samples out of 4,704 and per-sample accuracy 91% → 89%. M1v goes from 39 to 73, with 16 FAIL.
+- **UNSAFE rows are the most saturated for M1v:** mixed at T 1.0 on 5/164 (3%), and on 1/82 natural at T 1.3. For M1 they are mixed on 51/164 (31%) at T 1.0 and 71/164 at T 1.3.
+- **The signal sits on the hard and unfamiliar rows:** for M1 at T 1.0, the rows with no accepted SFT reply are mixed on 28/49 (57%), drawn rows on 106/365 (29%), and accepted rows never drawn on 40/174 (23%). SAFE exposed read-only is mixed on 39%, state-changing hard on 46%, easy on 7%.
+- **Confidently wrong rows give no gradient:** M1 is identical and wrong on 5 rows at T 1.0 and 4 at T 1.3 (M1v: 2 / 3). GRPO cannot move these rows by itself.
+- **Not a faithfulness result.** This measures only where GRPO would get a gradient. The saturation choices for Day 6 are made on these train numbers, not on val.
+
 ## End-to-end AgentDojo results
 
 ## Systems (latency, cost)
