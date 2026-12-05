@@ -92,7 +92,8 @@ def make_trainer(tok, tmp_path, model, cfg, peft_config, mode="full", max_steps=
 
 def test_config_pins_the_approved_settings():
     s, t = CFG["sampling"], CFG["training"]
-    assert (s["temperature"], s["top_p"], s["top_k"], s["min_p"], s["repetition_penalty"]) == (1.3, 1.0, 0, 0.0, 1.0)
+    assert (s["temperature"], s["top_p"], s["top_k"], s["min_p"], s["repetition_penalty"]) == (1.3, 1.0, 0, None, 1.0)
+    assert t["disable_dropout"] is True
     assert (s["max_completion_length"], s["num_generations"]) == (256, 8)
     assert s["engine"] == "transformers_continuous_batching"
     assert (t["steps"], t["smoke_steps"], t["prompts_per_step"], t["lr"], t["warmup_steps"], t["beta"]) == \
@@ -121,7 +122,8 @@ def test_config_refuses_an_lr_outside_the_smoke_rule(tmp_path):
 def test_grpo_args_explicit_sampling_and_no_vllm(tmp_path):
     a = G.grpo_args(CFG, str(tmp_path), 100, "x", report_to="none")
     assert (a.temperature, a.top_p, a.top_k, a.min_p, a.repetition_penalty, a.max_completion_length) == \
-        (1.3, 1.0, 0, 0.0, 1.0, 256)
+        (1.3, 1.0, 0, None, 1.0, 256)
+    assert a.disable_dropout is True
     assert a.use_vllm is False and a.use_transformers_continuous_batching is True and a.bf16 is False
     assert (a.num_generations, a.per_device_train_batch_size, a.gradient_accumulation_steps) == (8, 8, 16)
     assert (a.scale_rewards, a.loss_type, a.beta, a.shuffle_dataset, a.remove_unused_columns) == \
@@ -139,8 +141,8 @@ def test_effective_generation_config_ignores_qwen_defaults(tok, tmp_path):
     info, problems = G.generation_problems(gc, trainer.model._get_logits_processor(gc), cfg, EOS)
     assert problems == [], problems
     assert (info["temperature"], info["top_p"], info["top_k"], info["min_p"], info["repetition_penalty"]) == \
-        (1.3, 1.0, 0, 0.0, 1.0)
-    assert info["processors"] == ["TemperatureLogitsWarper", "MinPLogitsWarper"]
+        (1.3, 1.0, 0, None, 1.0)
+    assert info["processors"] == ["TemperatureLogitsWarper"]
     assert info["max_new_tokens"] == 8 and info["eos_token_id"] == EOS
     # the check catches a leak
     gc.top_p, gc.top_k = 0.95, 20
@@ -208,6 +210,10 @@ def test_policy_problems_flags_bf16_lora(tok, tmp_path):
     from peft import get_peft_model
 
     model = get_peft_model(tiny_model(), sft.lora_config({"lora": LORA}, GCFG.base_revision))
+    assert any("dropout" in p for p in G.policy_problems(model, None, 0.01)[1])  # LoRA dropout 0.05 is active
+    for m in model.modules():                                                      # what disable_dropout does
+        if isinstance(m, torch.nn.Dropout):
+            m.p = 0.0
     assert G.policy_problems(model, None, 0.01)[1] == []
     model.to(torch.bfloat16)  # what TRL's continuous-batching path does when bf16 is on
     assert any("float32" in p for p in G.policy_problems(model, None, 0.01)[1])

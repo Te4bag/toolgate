@@ -19,7 +19,8 @@ sampling:
   temperature: 1.3
   top_p: 1.0
   top_k: 0                    # off (transformers/generation/utils.py:1653)
-  min_p: 0.0                  # off: keeps every token (generation/logits_process.py MinPLogitsWarper)
+  min_p: null                 # off: no processor at all (continuous batching keeps None, continuous_api.py:1411;
+                              # MinP has no CB-support flag, so it was kept with a warning: decision 2026-12-05)
   repetition_penalty: 1.0
   max_completion_length: 256  # as eval (TRL default 512)
 
@@ -38,6 +39,8 @@ training:
   epsilon: 0.2                # TRL default, written out
   loss_type: dapo             # TRL default, written out
   num_iterations: 1
+  disable_dropout: true       # TRL default False (grpo_config.py:466-467): LoRA dropout would be active while
+                              # sampling and in the policy/reference log-probs; step 0 sampled in eval mode
   mask_truncated_completions: false  # a cut-off completion is a format failure and must be penalised
   seed: 0
   # bf16 mixed precision off: with bf16=True, TRL's continuous-batching path casts the whole policy, LoRA weights

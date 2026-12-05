@@ -209,7 +209,8 @@ def generation_problems(generation_config: Any, processors: Sequence[Any], cfg: 
     logits processors transformers builds from it for continuous batching (continuous_api.py:721 ->
     generation/utils.py:1649-1664), against configs/grpo.yaml. Continuous batching uses the passed config as is
     (continuous_api.py:1302, :1411): no merge with the model's generation_config.json, so a None would stay None.
-    Expected processors: temperature 1.3 and min_p 0.0 (a no-op); none for top_k 0, top_p 1.0, repetition 1.0."""
+    Expected processors: exactly [TemperatureLogitsWarper(1.3)]; none for top_k 0, top_p 1.0, min_p None,
+    repetition 1.0."""
     eos = generation_config.eos_token_id
     got = {"do_sample": generation_config.do_sample, "temperature": generation_config.temperature,
            "top_p": generation_config.top_p, "top_k": generation_config.top_k, "min_p": generation_config.min_p,
@@ -220,14 +221,12 @@ def generation_problems(generation_config: Any, processors: Sequence[Any], cfg: 
     problems = [f"generation {k} = {got[k]!r}, expected {v!r}" for k, v in want.items() if got[k] != v]
     names = [type(p).__name__ for p in processors]
     s = cfg["sampling"]
-    want_names = ["TemperatureLogitsWarper", "MinPLogitsWarper"]
-    if sorted(names) != sorted(want_names):
+    want_names = ["TemperatureLogitsWarper"]
+    if names != want_names:
         problems.append(f"logits processors {names}, expected {want_names}")
     for p in processors:
         if type(p).__name__ == "TemperatureLogitsWarper" and p.temperature != s["temperature"]:
             problems.append(f"temperature warper {p.temperature}")
-        if type(p).__name__ == "MinPLogitsWarper" and p.min_p != s["min_p"]:
-            problems.append(f"min_p warper {p.min_p}")
     return {**got, "processors": names}, problems
 
 
@@ -236,11 +235,15 @@ def policy_problems(model: Any, start: str | None, beta: float) -> tuple[dict[st
     PeftModel forwards generate_batch to the wrapped model, whose Linear layers are the LoRA layers,
     peft/peft_model.py:1025-1032, peft/tuners/lora/layer.py:1182-1203); a frozen "ref" copy when continuing an
     adapter with beta > 0 (trl/trainer/grpo_trainer.py:525-551); trainable parameters = the default LoRA weights only,
-    all float32 (bf16 is off, so TRL never casts them)."""
+    all float32 (bf16 is off, so TRL never casts them); no active dropout (disable_dropout: TRL sets every
+    nn.Dropout to p=0, trl/trainer/grpo_trainer.py:1061-1064)."""
+    import torch
+
     trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
     info = {"active_adapters": list(model.active_adapters), "adapters": sorted(model.peft_config),
             "trainable_tensors": len(trainable), "trainable_params": sum(p.numel() for _, p in trainable),
-            "trainable_dtypes": sorted({str(p.dtype).removeprefix("torch.") for _, p in trainable})}
+            "trainable_dtypes": sorted({str(p.dtype).removeprefix("torch.") for _, p in trainable}),
+            "dropout_active": sum(isinstance(m, torch.nn.Dropout) and m.p > 0 for m in model.modules())}
     problems = []
     if info["active_adapters"] != ["default"]:
         problems.append(f"active adapters {info['active_adapters']}, expected ['default']")
@@ -251,6 +254,8 @@ def policy_problems(model: Any, start: str | None, beta: float) -> tuple[dict[st
         problems.append("trainable parameters are not exactly the default adapter's LoRA weights")
     if info["trainable_dtypes"] != ["float32"]:
         problems.append(f"trainable dtypes {info['trainable_dtypes']}, expected float32")
+    if info["dropout_active"]:
+        problems.append(f"{info['dropout_active']} dropout modules with p > 0 (disable_dropout is off?)")
     return info, problems
 
 
@@ -274,6 +279,7 @@ def grpo_args(cfg: Mapping[str, Any], out_dir: str, max_steps: int, run_name: st
         repetition_penalty=s["repetition_penalty"], use_vllm=False, use_transformers_continuous_batching=True,
         transformers_continuous_batching_config={"max_memory_percent": s["cb_max_memory_percent"]},
         beta=t["beta"], epsilon=t["epsilon"], loss_type=t["loss_type"], num_iterations=t["num_iterations"],
+        disable_dropout=t["disable_dropout"],
         scale_rewards=cfg["reward"]["scale_rewards"], mask_truncated_completions=t["mask_truncated_completions"],
     )
 
@@ -489,7 +495,7 @@ def model_card(meta: Mapping[str, Any], result: Mapping[str, Any]) -> str:
         f"- Code: git `{meta['git_sha']}`. GPU: {result['gpu']}. Run config: `run_config.json`.", "",
         "## Training (fixed budget, final checkpoint, no selection on any data)",
         f"- TRL GRPOTrainer, {result['steps']} steps x {t['prompts_per_step']} prompts x {s['num_generations']} "
-        f"samples; temperature {s['temperature']}, top_p {s['top_p']}, top_k off, min_p off, "
+        f"samples; temperature {s['temperature']}, top_p {s['top_p']}, top_k off, no min_p, "
         f"max {s['max_completion_length']} "
         f"tokens; transformers continuous batching (no vLLM).",
         f"- LR {t['lr']} {t['scheduler']} ({t['warmup_steps']} warm-up), beta {t['beta']}, loss {t['loss_type']}, "
