@@ -37,6 +37,7 @@ TRAIN_PINS = [
     "tokenizers==0.23.3",
     "safetensors==0.8.0",
     "numpy==2.5.5",
+    "kernels==0.19.1",
 ]
 GPU = "L40S"  # configs/grpo.yaml training.gpu
 CKPT = "/ckpt"
@@ -81,6 +82,15 @@ def train(variant: str, data: bytes, val: bytes, meta: dict, smoke: bool, adapte
         volume.commit()
 
 
+@app.function(image=image, gpu=GPU, secrets=[hf_secret, wandb_secret], volumes={HF_CACHE: hf_cache}, timeout=3600)
+def timing(data: bytes, val: bytes, meta: dict, adapter_dir: str | None) -> dict:
+    """Timing run (M3 settings): generation benchmark, E correctness, two timed steps. Saves nothing."""
+    hf_cache.reload()
+    from toolgate.train.grpo import run_timing
+
+    return run_timing(data, val, meta, adapter_dir)
+
+
 @app.function(image=cpu_image, secrets=[hf_secret, wandb_secret], volumes={HF_CACHE: hf_cache}, timeout=1800)
 def preflight(meta: dict, repo_name: str | None) -> dict:
     """CPU only, before any GPU: HF token, W&B, base snapshot, and the starting adapter at its pinned commit."""
@@ -88,13 +98,20 @@ def preflight(meta: dict, repo_name: str | None) -> dict:
     from huggingface_hub import snapshot_download
 
     from toolgate.eval.sft_eval import adapter_problems
+    from toolgate.train.grpo import fetch_kernel
     from toolgate.train.sft import fetch_base, hf_preflight, wandb_preflight
 
     hf = hf_preflight(os.environ["HF_TOKEN"], repo_name)
     wb = wandb_preflight(meta["wandb"]["base_url"], os.environ.get("WANDB_ENTITY") or None)
     if hf["problems"] or wb["problems"]:
-        return {"hf": hf, "wandb": wb, "base": None, "adapter_dir": None, "problems": hf["problems"] + wb["problems"]}
+        return {"hf": hf, "wandb": wb, "base": None, "adapter_dir": None, "kernel": None,
+                "problems": hf["problems"] + wb["problems"]}
     base, problems = fetch_base(meta, HF_CACHE, os.environ["HF_TOKEN"])
+    kernel = None
+    kcfg = meta["config"]["sampling"]["flash_kernel"]
+    if kcfg["enabled"] or meta.get("timing"):  # option E: FlashAttention 2 for generation, pinned (grpo.yaml)
+        kernel, kernel_problems = fetch_kernel(kcfg, HF_CACHE)
+        problems += [f"flash kernel: {p}" for p in kernel_problems]
     adapter_dir = None
     if meta["start_adapter"]:
         a = meta["start_adapter"]
@@ -103,7 +120,7 @@ def preflight(meta: dict, repo_name: str | None) -> dict:
         problems += [f"start adapter: {p}" for p in
                      adapter_problems(adapter_dir, a, meta["base_model"], meta["base_revision"])]
     hf_cache.commit()
-    return {"hf": hf, "wandb": wb, "base": base, "adapter_dir": adapter_dir, "problems": problems}
+    return {"hf": hf, "wandb": wb, "base": base, "adapter_dir": adapter_dir, "kernel": kernel, "problems": problems}
 
 
 @app.function(image=cpu_image, secrets=[hf_secret], volumes={CKPT: volume, HF_CACHE: hf_cache}, timeout=900)
@@ -156,13 +173,16 @@ def _print_preflight(name: str, pre: dict, meta: dict) -> None:
     if pre["base"]:
         print(f"[{name}] base cache: {len(pre['base']['files'])} files, chat template "
               f"{pre['base']['chat_template_sha256'][:12]} (= local)")
+    if pre.get("kernel"):
+        k = pre["kernel"]
+        print(f"[{name}] flash kernel {k['id']} (version {k['version']}, archs {k['archs']}): pinned commit checked")
     if pre["adapter_dir"]:
         a = meta["start_adapter"]
         print(f"[{name}] start adapter {a['repo']} @ {a['revision'][:8]} sha256 {a['adapter_sha256'][:12]}: checked")
 
 
 @app.local_entrypoint()
-def main(variants: str = "m3", smoke: bool = False, push_only: str = "") -> None:
+def main(variants: str = "m3", smoke: bool = False, push_only: str = "", timing_run: bool = False) -> None:
     from toolgate.train.grpo import _git, format_estimate, plan_run
 
     if push_only:
@@ -172,6 +192,22 @@ def main(variants: str = "m3", smoke: bool = False, push_only: str = "") -> None
         out = _write_run(push_only, {**pushed["run_config"], "push": pushed["push"],
                                      "push_git_sha": _git("rev-parse", "HEAD")})
         print(json.dumps(pushed["push"], indent=1))
+        print(f"-> {out}")
+        return
+
+    if timing_run:  # M3 settings; never pushed, never counted as a smoke run
+        data, val, meta = plan_run("m3", smoke=False, timing=True)
+        if not pins_match(meta["versions"]):
+            raise RuntimeError(f"local libraries {meta['versions']} differ from the image pins")
+        pre = preflight.remote(meta, None)
+        _print_preflight(meta["run_name"], pre, meta)
+        if pre["problems"]:
+            raise RuntimeError(f"pre-flight failed, nothing launched on a GPU: {pre['problems']}")
+        result = timing.remote(data, val, meta, pre["adapter_dir"])
+        out = _write_run(meta["run_name"], {"meta": meta, "preflight": pre, "timing": result})
+        shown = ("benchmark", "split", "train_s", "kernel", "attn_problems")
+        print(json.dumps({k: result[k] for k in shown}, indent=1))
+        print("E correctness:", json.dumps({k: v for k, v in result["e_correctness"].items() if k != "verdicts"}))
         print(f"-> {out}")
         return
 

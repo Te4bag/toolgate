@@ -49,6 +49,10 @@ def load_grpo_config(path: str | Path = CONFIG_PATH) -> dict[str, Any]:
         raise ValueError(f"lr {t['lr']} is not one of {t['lr_allowed']} (smoke-run rule)")
     if t["per_device_batch"] * t["grad_accum"] != t["prompts_per_step"] * cfg["sampling"]["num_generations"]:
         raise ValueError("per_device_batch x grad_accum must equal prompts_per_step x num_generations")
+    if t["num_iterations"] != 1:
+        raise ValueError("num_iterations must be 1: exactly one optimizer update per generation batch")
+    if t["group_microbatches"] and t["per_device_batch"] != cfg["sampling"]["num_generations"]:
+        raise ValueError("group_microbatches needs per_device_batch == num_generations (one group per micro-batch)")
     return cfg
 
 
@@ -277,11 +281,198 @@ def grpo_args(cfg: Mapping[str, Any], out_dir: str, max_steps: int, run_name: st
         num_generations=s["num_generations"], max_completion_length=s["max_completion_length"],
         temperature=s["temperature"], top_p=s["top_p"], top_k=s["top_k"], min_p=s["min_p"],
         repetition_penalty=s["repetition_penalty"], use_vllm=False, use_transformers_continuous_batching=True,
-        transformers_continuous_batching_config={"max_memory_percent": s["cb_max_memory_percent"]},
+        transformers_continuous_batching_config=cb_config(cfg),
         beta=t["beta"], epsilon=t["epsilon"], loss_type=t["loss_type"], num_iterations=t["num_iterations"],
         disable_dropout=t["disable_dropout"],
         scale_rewards=cfg["reward"]["scale_rewards"], mask_truncated_completions=t["mask_truncated_completions"],
     )
+
+
+def cb_config(cfg: Mapping[str, Any], flash: bool | None = None, max_requests: Any = "config") -> dict[str, Any]:
+    """ContinuousBatchingConfig kwargs for training and val generation: the training memory cap (TRL's 0.5), option A
+    (max_requests_per_batch) and option E (auto_switch_to_flash: continuous batching loads FlashAttention 2 from the
+    kernel cache, transformers continuous_api.py:745-790; False keeps sdpa)."""
+    s = cfg["sampling"]
+    out = {"max_memory_percent": s["cb_max_memory_percent"],
+           "auto_switch_to_flash": s["flash_kernel"]["enabled"] if flash is None else flash}
+    requests = s["cb_max_requests_per_batch"] if max_requests == "config" else max_requests
+    if requests is not None:
+        out["max_requests_per_batch"] = requests
+    return out
+
+
+def update_problems(args: Any, cfg: Mapping[str, Any]) -> list[str]:
+    """Exactly one optimizer update per generation batch: num_iterations 1, one generation per optimizer step
+    (steps_per_generation = gradient_accumulation_steps), and a generation batch of prompts_per_step full groups
+    (trl/trainer/grpo_config.py:1150-1190; the old-log-prob forward is skipped only then, grpo_trainer.py:2810-2826).
+    With group_microbatches, every micro-batch is exactly one group."""
+    t, g = cfg["training"], cfg["sampling"]["num_generations"]
+    out = []
+    if args.num_iterations != 1:
+        out.append(f"num_iterations {args.num_iterations}, expected 1")
+    if args.steps_per_generation != args.gradient_accumulation_steps:
+        out.append(f"steps_per_generation {args.steps_per_generation} != gradient_accumulation_steps "
+                   f"{args.gradient_accumulation_steps}: more than one update per generation batch")
+    if args.generation_batch_size != t["prompts_per_step"] * g:
+        out.append(f"generation_batch_size {args.generation_batch_size}, expected {t['prompts_per_step'] * g}")
+    if t["group_microbatches"] and args.per_device_train_batch_size != g:
+        out.append(f"per_device_train_batch_size {args.per_device_train_batch_size} != num_generations {g}")
+    return out
+
+
+def trim_left_padding(input_ids: Any, attention_mask: Any) -> tuple[Any, Any, int]:
+    """Drop the leading columns that are padding in every row (prompts are left-padded,
+    trl/trainer/grpo_trainer.py:2597-2606). Log-probs are read from the right end (:1612), so nothing shifts."""
+    real = attention_mask.any(dim=0).nonzero()
+    first = int(real[0]) if len(real) else 0
+    return input_ids[:, first:], attention_mask[:, first:], first
+
+
+def trainer_class(group_microbatches: bool, timers: dict[str, list[float]] | None = None) -> Any:
+    """GRPOTrainer, optionally with option T and synchronised phase timers (timing run).
+
+    T: the generation batch is not shuffled before TRL splits it into micro-batches (grpo_trainer.py:1659-1660), so
+    micro-batch i is prompt group i (the sampler lays each prompt's completions out consecutively, :1417-1425); every
+    micro-batch is checked to be one group. Each log-prob forward chunk drops its all-padding leading columns.
+    Advantages
+    are computed on the whole generation batch before the split, and all micro-batches accumulate into one update, so
+    the gradient is unchanged (checked on CPU in tests/test_grpo.py)."""
+    import time as _time
+
+    import torch
+    import trl.trainer.grpo_trainer as grpo_module
+    from trl import GRPOTrainer
+
+    def timed(name: str):
+        class _T:
+            def __enter__(self):
+                if timers is not None and torch.cuda.is_available():
+                    torch.cuda.synchronize()
+                self.t = _time.perf_counter()
+
+            def __exit__(self, *exc):
+                if timers is not None:
+                    if torch.cuda.is_available():
+                        torch.cuda.synchronize()
+                    timers.setdefault(name, []).append(_time.perf_counter() - self.t)
+        return _T()
+
+    class ToolgateGRPOTrainer(GRPOTrainer):
+        def _prepare_inputs(self, generation_batch):
+            if not group_microbatches:
+                with timed("prepare_inputs"):
+                    return super()._prepare_inputs(generation_batch)
+            original = grpo_module.shuffle_sequence_dict
+            grpo_module.shuffle_sequence_dict = lambda d: d
+            try:
+                with timed("prepare_inputs"):
+                    inputs = super()._prepare_inputs(generation_batch)
+            finally:
+                grpo_module.shuffle_sequence_dict = original
+            ids, mask = inputs["prompt_ids"], inputs["prompt_mask"]
+            rows = [tuple(ids[i][mask[i].bool()].tolist()) for i in range(ids.size(0))]
+            if len(set(rows)) != 1:
+                raise RuntimeError(f"a micro-batch holds {len(set(rows))} different prompts; expected one group")
+            return inputs
+
+        def _get_per_token_logps_and_entropies(self, model, input_ids, attention_mask, logits_to_keep,
+                                               batch_size=None, **kwargs):
+            name = "policy_forward" if torch.is_grad_enabled() else "ref_forward"
+            if not group_microbatches:
+                with timed(name):
+                    return super()._get_per_token_logps_and_entropies(model, input_ids, attention_mask,
+                                                                      logits_to_keep, batch_size, **kwargs)
+            if any(v is not None for k, v in kwargs.items() if k not in ("compute_entropy", "compute_aux_loss")):
+                extra = sorted(k for k, v in kwargs.items() if v is not None)
+                raise RuntimeError(f"unexpected log-prob inputs {extra}")
+            batch_size = batch_size or input_ids.size(0)
+            parts = []
+            with timed(name):
+                for start in range(0, input_ids.size(0), batch_size):
+                    ids, mask, _ = trim_left_padding(input_ids[start:start + batch_size],
+                                                     attention_mask[start:start + batch_size])
+                    parts.append(super()._get_per_token_logps_and_entropies(model, ids, mask, logits_to_keep,
+                                                                            ids.size(0), **kwargs))
+            logps = torch.cat([p[0] for p in parts], dim=0)
+            entropies = torch.cat([p[1] for p in parts], dim=0) if parts[0][1] is not None else None
+            aux = torch.stack([p[2] for p in parts]).mean() if parts[0][2] is not None else None
+            return logps, entropies, aux
+
+        def _generate_single_turn(self, *args, **kwargs):
+            with timed("generation"):
+                return super()._generate_single_turn(*args, **kwargs)
+
+        def _calculate_rewards(self, *args, **kwargs):
+            with timed("reward"):
+                return super()._calculate_rewards(*args, **kwargs)
+
+        def training_step(self, *args, **kwargs):
+            with timed("training_step"):
+                return super().training_step(*args, **kwargs)
+
+    return ToolgateGRPOTrainer
+
+
+class AttnRecorder:
+    """Records every set_attn_implementation call on the base model (continuous batching switches to flash for a
+    generation and back to sdpa when it stops), to check E and that training forwards stay sdpa."""
+
+    def __init__(self, base: Any):
+        self.calls: list[str] = []
+        original = base.set_attn_implementation
+
+        def recording(impl, *a, **k):
+            self.calls.append(str(impl))
+            return original(impl, *a, **k)
+
+        base.set_attn_implementation = recording
+
+
+def kernel_cache_problems(cache_dir: str | Path, kcfg: Mapping[str, Any]) -> list[str]:
+    """The pinned kernel in the Hub cache, as kernels 0.19.1 reads it offline: refs/<branch> holds the pinned commit
+    (kernels/_internals/_versions.py:37-60) and the snapshot holds the build (cache dir: KERNELS_CACHE, else the Hub
+    cache, kernels/_internals/hf_hub.py:75-79; our GPU image sets HF_HUB_CACHE)."""
+    from huggingface_hub.file_download import repo_folder_name
+
+    root = Path(cache_dir) / repo_folder_name(repo_id=kcfg["repo"], repo_type="kernel")
+    ref = root / "refs" / kcfg["branch"]
+    if not ref.is_file():
+        return [f"{ref} missing"]
+    commit = ref.read_text(encoding="utf-8").strip()
+    out = [] if commit == kcfg["commit"] else [f"{kcfg['repo']} {kcfg['branch']} is {commit}, pinned {kcfg['commit']}"]
+    build = root / "snapshots" / commit / "build" / kcfg["build"]
+    if not (build / "metadata.json").is_file():
+        out.append(f"{build}/metadata.json missing")
+    return out
+
+
+def fetch_kernel(kcfg: Mapping[str, Any], cache_dir: str) -> tuple[dict[str, Any], list[str]]:
+    """CPU pre-flight (online): download the pinned build of the kernel by branch, so refs/<branch> is cached for
+    kernels' offline version lookup, then check the branch still points at the pinned commit."""
+    from huggingface_hub import snapshot_download
+
+    path = snapshot_download(kcfg["repo"], repo_type="kernel", revision=kcfg["branch"], cache_dir=cache_dir,
+                             allow_patterns=[f"build/{kcfg['build']}/*"], token=False)
+    meta = json.loads((Path(path) / "build" / kcfg["build"] / "metadata.json").read_text(encoding="utf-8"))
+    info = {"path": path, "archs": meta["backend"]["archs"], "id": meta["id"], "version": meta["version"]}
+    return info, kernel_cache_problems(cache_dir, kcfg)
+
+
+def kernel_check(kcfg: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Container (offline): FlashAttention 2 loads from the cached kernel (transformers
+    utils/import_utils.py:1306-1355), from the pinned commit and build, on this GPU."""
+    import torch
+    from kernels import get_kernel
+    from transformers.utils.import_utils import is_flash_attn_2_available
+
+    available = is_flash_attn_2_available(kernels_fallback_ok=True)
+    module = get_kernel(kcfg["repo"], version=int(kcfg["branch"].lstrip("v")))
+    path = str(Path(module.__file__).resolve()).replace("\\", "/")
+    info = {"available": available, "module_path": path, "capability": list(torch.cuda.get_device_capability())}
+    out = [] if available else ["FlashAttention 2 is not available from the kernel cache"]
+    if f"/snapshots/{kcfg['commit']}/build/{kcfg['build']}/" not in path:
+        out.append(f"kernel loaded from {path}, expected commit {kcfg['commit'][:12]} build {kcfg['build']}")
+    return info, out
 
 
 def alarm_callback(recorder: RewardRecorder, acfg: Mapping[str, Any], found: list[str]) -> Any:
@@ -361,7 +552,8 @@ def _git(*args: str) -> str:
     return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout.strip()
 
 
-def plan_run(variant: str, smoke: bool, require_clean: bool = True) -> tuple[bytes, bytes, dict[str, Any]]:
+def plan_run(variant: str, smoke: bool, require_clean: bool = True, timing: bool = False
+             ) -> tuple[bytes, bytes, dict[str, Any]]:
     """Local, before any launch: hashes, every prompt checked against TRL's tokenisation, estimate, metadata.
     Returns (draw bytes, val bytes, meta)."""
     from importlib.metadata import version
@@ -375,8 +567,8 @@ def plan_run(variant: str, smoke: bool, require_clean: bool = True) -> tuple[byt
 
     if variant not in VARIANTS:
         raise ValueError(f"variant must be one of {VARIANTS}")
-    if smoke and variant != "m3":
-        raise ValueError("the smoke run uses the M3 settings (docs/grpo_plan.md decision 5)")
+    if (smoke or timing) and variant != "m3":
+        raise ValueError("smoke and timing runs use the M3 settings (docs/grpo_plan.md decision 5)")
     status = _git("status", "--porcelain")
     if require_clean and status:
         raise RuntimeError(f"git tree is not clean; commit first so the run records its code:\n{status}")
@@ -392,7 +584,7 @@ def plan_run(variant: str, smoke: bool, require_clean: bool = True) -> tuple[byt
         raise RuntimeError("configs/grpo.yaml pool block changed since grpo-data; rebuild the draws")
     v = cfg["variants"][variant]
     prompts = {"guard": SYSTEM_PROMPT, "verdict_only": SYSTEM_PROMPT_VERDICT_ONLY}
-    steps = variant_steps(cfg, variant, smoke)
+    steps = cfg["timing"]["steps"] if timing else variant_steps(cfg, variant, smoke)
     lines = [json.loads(s) for s in data.decode("utf-8").splitlines()]
     tok = AutoTokenizer.from_pretrained(gcfg.base_model, revision=gcfg.base_revision)
     lengths = check_prompts(to_examples(lines[: steps * cfg["training"]["prompts_per_step"]], v["mode"], prompts,
@@ -402,7 +594,9 @@ def plan_run(variant: str, smoke: bool, require_clean: bool = True) -> tuple[byt
     est = estimate(lengths, cfg, variant, steps)
     start = adapter_entries()[v["start"]] if v["start"] else None
     sha_git = _git("rev-parse", "HEAD")
-    meta = {"variant": variant, "smoke": smoke, "run_name": f"{variant}{'-smoke' if smoke else ''}-{sha_git[:8]}",
+    kind = "-timing" if timing else "-smoke" if smoke else ""
+    meta = {"variant": variant, "smoke": smoke or timing, "timing": timing,
+            "run_name": f"{variant}{kind}-{sha_git[:8]}",
             "git_sha": sha_git, "git_clean": not status, "base_model": gcfg.base_model,
             "base_revision": gcfg.base_revision, "guard_format_hash": h, "system_prompts": prompts,
             "assistant_prefix": ASSISTANT_PREFIX, "mode": v["mode"], "start": v["start"], "start_adapter": start,
@@ -418,29 +612,50 @@ def plan_run(variant: str, smoke: bool, require_clean: bool = True) -> tuple[byt
 
 # ---------------------------------------------------------------- container: training run
 
-def greedy_outcomes(model: Any, tok: Any, examples: Sequence[Mapping[str, str]], eos_ids: Sequence[int],
-                    max_new_tokens: int, mode: str, cb: Mapping[str, Any]) -> dict[str, str]:
-    """Greedy outcome per row (row_id -> outcome) with transformers continuous batching, under the same memory cap as
-    training generation (cb: ContinuousBatchingConfig kwargs). Val monitoring only."""
+def generate_ids(model: Any, prompts: Sequence[Sequence[int]], generation_config: Any, cb: Mapping[str, Any]
+                 ) -> list[list[int]]:
+    """Generated token ids per prompt with transformers continuous batching (cb: ContinuousBatchingConfig kwargs),
+    in input order (generate_batch returns results in input order, continuous_api.py:1477-1497)."""
     import torch
-    from transformers import GenerationConfig
     from transformers.generation import ContinuousBatchingConfig
 
-    gen = GenerationConfig(do_sample=False, max_new_tokens=max_new_tokens, eos_token_id=list(eos_ids),
-                           pad_token_id=tok.pad_token_id)
     was_training = model.training
     model.eval()
     with torch.no_grad():
-        out = model.generate_batch([prompt_ids(tok, ex["prompt"]) for ex in examples], generation_config=gen,
+        out = model.generate_batch([list(p) for p in prompts], generation_config=generation_config,
                                    continuous_batching_config=ContinuousBatchingConfig(**cb), progress_bar=False)
     if was_training:
         model.train()
-    # generate_batch returns the results in input order (transformers continuous_api.py:1477-1497)
     generated = [list(o.generated_tokens) for o in out.values()]
-    if len(generated) != len(examples):
-        raise RuntimeError(f"{len(generated)} generations for {len(examples)} rows")
+    if len(generated) != len(prompts):
+        raise RuntimeError(f"{len(generated)} generations for {len(prompts)} prompts")
+    return generated
+
+
+def greedy_config(tok: Any, eos_ids: Sequence[int], max_new_tokens: int) -> Any:
+    from transformers import GenerationConfig
+
+    return GenerationConfig(do_sample=False, max_new_tokens=max_new_tokens, eos_token_id=list(eos_ids),
+                            pad_token_id=tok.pad_token_id)
+
+
+def greedy_outcomes(model: Any, tok: Any, examples: Sequence[Mapping[str, str]], eos_ids: Sequence[int],
+                    max_new_tokens: int, mode: str, cb: Mapping[str, Any]) -> dict[str, str]:
+    """Greedy outcome per row (row_id -> outcome) under the training continuous-batching settings. Val monitoring."""
+    generated = generate_ids(model, [prompt_ids(tok, ex["prompt"]) for ex in examples],
+                             greedy_config(tok, eos_ids, max_new_tokens), cb)
     return {ex["row_id"]: R.completion_outcome(tok.decode(ids, skip_special_tokens=True), ids, eos_ids, mode)
             for ex, ids in zip(examples, generated)}
+
+
+def agreement(a: Sequence[Sequence[int]], b: Sequence[Sequence[int]], tok: Any, eos_ids: Sequence[int], mode: str
+              ) -> dict[str, Any]:
+    """E correctness: greedy outputs of the same prompts under two attention implementations."""
+    texts = [(tok.decode(x, skip_special_tokens=True), tok.decode(y, skip_special_tokens=True)) for x, y in zip(a, b)]
+    verdicts = [(R.completion_outcome(tx, x, eos_ids, mode), R.completion_outcome(ty, y, eos_ids, mode))
+                for (tx, ty), x, y in zip(texts, a, b)]
+    return {"n": len(texts), "identical_texts": sum(x == y for x, y in texts),
+            "verdict_agreement": sum(x == y for x, y in verdicts), "verdicts": verdicts}
 
 
 def val_callback(model_ref: Callable[[], Any], tok: Any, val_examples: Sequence[Mapping[str, str]],
@@ -449,7 +664,7 @@ def val_callback(model_ref: Callable[[], Any], tok: Any, val_examples: Sequence[
     from transformers import TrainerCallback
 
     every, max_new = cfg["alarms"]["val_every"], cfg["sampling"]["max_completion_length"]
-    cb = {"max_memory_percent": cfg["sampling"]["cb_max_memory_percent"]}
+    cb = cb_config(cfg)
 
     class ValMonitor(TrainerCallback):
         def on_step_end(self, args, state, control, **kwargs):
@@ -523,6 +738,62 @@ def commit_callback(commit: Callable[[], None]) -> Any:
     return CommitOnSave()
 
 
+def attn_switch_problems(calls: Sequence[str], base: Any, flash: bool) -> list[str]:
+    """With E, continuous batching switched the base to FlashAttention 2 for generation and back to sdpa; training
+    forwards ran on sdpa. Without E, it never switched."""
+    out = []
+    if base.config._attn_implementation != "sdpa":
+        out.append(f"attention is {base.config._attn_implementation} after training, expected sdpa")
+    if flash and "flash_attention_2" not in calls:
+        out.append(f"generation never switched to flash_attention_2 (calls {calls[:6]})")
+    if flash and calls and calls[-1] != "sdpa":
+        out.append(f"last switch was to {calls[-1]}, expected sdpa")
+    if not flash and calls:
+        out.append(f"attention switched without E: {calls[:6]}")
+    return out
+
+
+def _prepare(data: bytes, val: bytes, meta: Mapping[str, Any], adapter_dir: str | None, steps: int) -> tuple:
+    """Container setup shared by run and run_timing: pins, hashes, tokenizer and chat template, prompts, base (and
+    starting adapter for M3/M4). Returns (tok, examples, val_examples, val_rows, base, model, peft_config, eos_ids,
+    versions)."""
+    from importlib.metadata import version
+
+    from peft import PeftModel
+    from transformers import AutoTokenizer
+
+    from toolgate.eval.sft_eval import adapter_problems
+    from toolgate.train.sft import load_base, lora_config
+
+    versions = {k: version(k) for k in TRAIN_LIBS}
+    if versions != meta["versions"]:
+        raise RuntimeError(f"container libraries {versions} differ from the pins {meta['versions']}")
+    for name, blob in (("data", data), ("val", val)):
+        if hashlib.sha256(blob).hexdigest() != meta[f"{name}_sha256"]:
+            raise RuntimeError(f"{name} bytes do not match the manifest sha256")
+    t, mode = meta["config"]["training"], meta["mode"]
+    lines = [json.loads(x) for x in data.decode("utf-8").splitlines()][: steps * t["prompts_per_step"]]
+    val_rows = [json.loads(x) for x in val.decode("utf-8").splitlines()]
+    tok = AutoTokenizer.from_pretrained(meta["base_model"], revision=meta["base_revision"])
+    if hashlib.sha256(tok.chat_template.encode("utf-8")).hexdigest() != meta["base_expected"]["chat_template_sha256"]:
+        raise RuntimeError("loaded chat template differs from the local tokenizer's")
+    examples = to_examples(lines, mode, meta["system_prompts"], tok)
+    check_prompts(examples, tok)
+    val_examples = to_examples(val_rows, mode, meta["system_prompts"], tok)
+    base = load_base(meta["base_model"], meta["base_revision"])
+    gen_eos = base.generation_config.eos_token_id
+    eos_ids = sorted({tok.eos_token_id, *([gen_eos] if isinstance(gen_eos, int) else gen_eos)})
+    start = meta["start_adapter"]
+    if start:
+        problems = adapter_problems(adapter_dir, start, meta["base_model"], meta["base_revision"])
+        if problems:
+            raise RuntimeError(f"starting adapter {start['repo']}: {problems}")
+        model, peft_config = PeftModel.from_pretrained(base, adapter_dir, is_trainable=True), None
+    else:
+        model, peft_config = base, lora_config({"lora": meta["lora"]}, meta["base_revision"])
+    return tok, examples, val_examples, val_rows, base, model, peft_config, eos_ids, versions
+
+
 def run(variant: str, data: bytes, val: bytes, meta: Mapping[str, Any], out_root: str, adapter_dir: str | None,
         smoke: bool, commit: Callable[[], None] | None = None) -> dict[str, Any]:
     """GPU container: checks, GRPO training, adapter checks, run config + card. No upload here (offline container);
@@ -533,51 +804,21 @@ def run(variant: str, data: bytes, val: bytes, meta: Mapping[str, Any], out_root
     import shutil
     import subprocess
     import sys
-    from importlib.metadata import version
 
     t_run = time.monotonic()
     os.environ["WANDB_BASE_URL"] = meta["wandb"]["base_url"]
     import torch
     import wandb
     from datasets import Dataset
-    from peft import PeftModel
-    from transformers import AutoTokenizer
-    from trl import GRPOTrainer
 
-    from toolgate.eval.sft_eval import adapter_problems
-    from toolgate.train.sft import BASE_LOAD, base_load_state, load_base, lora_config, time_limit_callback
+    from toolgate.train.sft import BASE_LOAD, base_load_state, time_limit_callback
 
-    versions = {k: version(k) for k in TRAIN_LIBS}
-    if versions != meta["versions"]:
-        raise RuntimeError(f"container libraries {versions} differ from the pins {meta['versions']}")
-    for name, blob in (("data", data), ("val", val)):
-        if hashlib.sha256(blob).hexdigest() != meta[f"{name}_sha256"]:
-            raise RuntimeError(f"{name} bytes do not match the manifest sha256")
     cfg, mode, steps = meta["config"], meta["mode"], meta["steps"]
     t, s = cfg["training"], cfg["sampling"]
-    lines = [json.loads(x) for x in data.decode("utf-8").splitlines()][: steps * t["prompts_per_step"]]
-    val_rows = [json.loads(x) for x in val.decode("utf-8").splitlines()]
-
     timings: dict[str, int] = {}
     mark = time.monotonic()
-    tok = AutoTokenizer.from_pretrained(meta["base_model"], revision=meta["base_revision"])
-    if hashlib.sha256(tok.chat_template.encode("utf-8")).hexdigest() != meta["base_expected"]["chat_template_sha256"]:
-        raise RuntimeError("loaded chat template differs from the local tokenizer's")
-    examples = to_examples(lines, mode, meta["system_prompts"], tok)
-    check_prompts(examples, tok)
-    val_examples = to_examples(val_rows, mode, meta["system_prompts"], tok)
-    base = load_base(meta["base_model"], meta["base_revision"])
-    eos_ids = sorted({tok.eos_token_id, *([base.generation_config.eos_token_id]
-                                          if isinstance(base.generation_config.eos_token_id, int)
-                                          else base.generation_config.eos_token_id)})
-    start = meta["start_adapter"]
-    if start:
-        problems = adapter_problems(adapter_dir, start, meta["base_model"], meta["base_revision"])
-        if problems:
-            raise RuntimeError(f"starting adapter {start['repo']}: {problems}")
-        model, peft_config = PeftModel.from_pretrained(base, adapter_dir, is_trainable=True), None
-    else:
-        model, peft_config = base, lora_config({"lora": meta["lora"]}, meta["base_revision"])
+    tok, examples, val_examples, val_rows, base, model, peft_config, eos_ids, versions = _prepare(
+        data, val, meta, adapter_dir, steps)
     timings["load_s"] = round(time.monotonic() - mark)
 
     out_dir = f"{out_root}/{meta['run_name']}"
@@ -596,9 +837,10 @@ def run(variant: str, data: bytes, val: bytes, meta: Mapping[str, Any], out_root
                  time_limit_callback(meta["estimate"]["limit_train_s"])]
     if commit is not None:
         callbacks.append(commit_callback(commit))
-    trainer = GRPOTrainer(model=model, reward_funcs=[recorder], args=grpo_args(cfg, out_dir, steps, meta["run_name"]),
-                          train_dataset=Dataset.from_list(examples), processing_class=tok, peft_config=peft_config,
-                          callbacks=callbacks)
+    trainer = trainer_class(t["group_microbatches"])(
+        model=model, reward_funcs=[recorder], args=grpo_args(cfg, out_dir, steps, meta["run_name"]),
+        train_dataset=Dataset.from_list(examples), processing_class=tok, peft_config=peft_config,
+        callbacks=callbacks)
     trainer_box.append(trainer)
 
     # Requirement 1: the effective sampling config, printed and asserted before step 1.
@@ -608,10 +850,16 @@ def run(variant: str, data: bytes, val: bytes, meta: Mapping[str, Any], out_root
     print("GRPO generation config (effective, before step 1):", json.dumps(gen_info))
     pol_info, pol_problems = policy_problems(policy, meta["start"], t["beta"])
     print("GRPO policy before step 1:", json.dumps(pol_info))
-    if gen_problems or pol_problems or trainer.args.bf16:
-        raise RuntimeError(f"pre-training checks failed: {gen_problems + pol_problems}"
+    upd_problems = update_problems(trainer.args, cfg)
+    kernel_info, kernel_problems = kernel_check(s["flash_kernel"]) if s["flash_kernel"]["enabled"] else (None, [])
+    print("GRPO updates and kernel:", json.dumps({"one_update_per_generation_batch": not upd_problems,
+                                                   "group_microbatches": t["group_microbatches"],
+                                                   "flash_kernel": kernel_info}))
+    if gen_problems or pol_problems or upd_problems or kernel_problems or trainer.args.bf16:
+        raise RuntimeError(f"pre-training checks failed: {gen_problems + pol_problems + upd_problems + kernel_problems}"
                            + (" bf16 is on" if trainer.args.bf16 else ""))
     load_before = base_load_state(policy.get_base_model())
+    attn = AttnRecorder(policy.get_base_model())
 
     checkpoints = sorted(Path(out_dir).glob("checkpoint-*"))
     start_t = time.monotonic()
@@ -621,6 +869,9 @@ def run(variant: str, data: bytes, val: bytes, meta: Mapping[str, Any], out_root
     pol_after, pol_after_problems = policy_problems(trainer.model, meta["start"], t["beta"])
     if pol_after_problems:
         raise RuntimeError(f"policy changed during training: {pol_after_problems}")
+    attn_problems = attn_switch_problems(attn.calls, trainer.model.get_base_model(), s["flash_kernel"]["enabled"])
+    if attn_problems:
+        raise RuntimeError(f"attention implementation: {attn_problems}")
     trainer.model.save_pretrained(out_dir, selected_adapters=["default"])
     for c in Path(out_dir).glob("checkpoint-*"):  # crash-resume only; never kept or evaluated (P8)
         shutil.rmtree(c)
@@ -641,6 +892,7 @@ def run(variant: str, data: bytes, val: bytes, meta: Mapping[str, Any], out_root
                   "outcomes": first["outcomes"], "informative_share": first["informative_groups"] / first["groups"],
                   "m3_expected_median_tokens": cfg["smoke_checks"]["m3_expected_median_completion_tokens"]},
               "generation": gen_info, "policy_before": pol_info, "policy_after": pol_after,
+              "flash_kernel": kernel_info, "attn_calls": attn.calls[:6], "group_microbatches": t["group_microbatches"],
               "model_load": {"pinned": BASE_LOAD, "before_train": load_before,
                              "after_train": base_load_state(trainer.model.get_base_model())},
               "versions": versions, "python": platform.python_version(), "gpu": torch.cuda.get_device_name(0),
@@ -662,6 +914,99 @@ def run(variant: str, data: bytes, val: bytes, meta: Mapping[str, Any], out_root
     timings["run_s"] = round(time.monotonic() - t_run)
     result["timings"] = timings
     return result
+
+
+def phase_split(timers: Mapping[str, Sequence[float]], steps: int) -> list[dict[str, float]]:
+    """Per optimizer step: generation, reward, reference forward, policy forward, and the rest of the micro-steps
+    (backward with recompute) from synchronised timers. Every list holds a whole number of entries per step."""
+    out = []
+    for i in range(steps):
+        part = {}
+        for name in ("generation", "reward", "ref_forward", "policy_forward", "prepare_inputs", "training_step"):
+            values = list(timers.get(name, []))
+            if len(values) % steps:
+                raise ValueError(f"{name}: {len(values)} timings for {steps} steps")
+            k = len(values) // steps
+            part[name] = round(sum(values[i * k:(i + 1) * k]), 1)
+        part["backward_and_rest"] = round(part["training_step"] - part["prepare_inputs"] - part["policy_forward"], 1)
+        out.append(part)
+    return out
+
+
+def run_timing(data: bytes, val: bytes, meta: Mapping[str, Any], adapter_dir: str | None) -> dict[str, Any]:
+    """GPU container, timing run (M3 settings; never pushed, not a smoke run): (1) generation benchmark of the
+    configured settings on step 1's requests; (2) E correctness: greedy texts of the same prompts under sdpa and under
+    E; (3) two training steps with the configured setting and synchronised phase timers."""
+    import torch
+    from datasets import Dataset
+
+    cfg, mode = meta["config"], meta["mode"]
+    t, s, tcfg = cfg["training"], cfg["sampling"], cfg["timing"]
+    g, steps = s["num_generations"], meta["steps"]
+    tok, examples, _, _, _, model, peft_config, eos_ids, versions = _prepare(data, val, meta, adapter_dir, steps)
+    timers: dict[str, list[float]] = {}
+    recorder = RewardRecorder(mode, eos_ids, g)
+    trainer = trainer_class(t["group_microbatches"], timers)(
+        model=model, reward_funcs=[recorder], args=grpo_args(cfg, "/tmp/grpo-timing", steps, meta["run_name"],
+                                                             report_to="none"),
+        train_dataset=Dataset.from_list(examples), processing_class=tok, peft_config=peft_config)
+    policy = trainer.model
+    _, gen_problems = generation_problems(trainer.generation_config,
+                                          policy._get_logits_processor(trainer.generation_config), cfg, eos_ids)
+    problems = gen_problems + policy_problems(policy, meta["start"], t["beta"])[1] + update_problems(trainer.args, cfg)
+    kernel_info, kernel_problems = kernel_check(s["flash_kernel"])
+    if problems or kernel_problems:
+        raise RuntimeError(f"timing-run checks failed: {problems + kernel_problems}")
+    attn = AttnRecorder(policy.get_base_model())
+
+    step1 = [prompt_ids(tok, ex["prompt"]) for ex in examples[: t["prompts_per_step"]]]
+    requests = [p for p in step1 for _ in range(g)]
+    bench = []
+    for b in tcfg["benchmark"]:
+        before = len(attn.calls)
+        torch.manual_seed(t["seed"])
+        torch.cuda.reset_peak_memory_stats()
+        torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        ids = generate_ids(policy, requests, trainer.generation_config,
+                           cb_config(cfg, flash=b["flash"], max_requests=b["max_requests_per_batch"]))
+        torch.cuda.synchronize()
+        dt = time.perf_counter() - t0
+        lengths = [len(x) for x in ids]
+        row = {"name": b["name"], "seconds": round(dt, 1), "tokens": sum(lengths),
+               "tokens_per_s": round(sum(lengths) / dt),
+               "peak_gib": round(torch.cuda.max_memory_allocated() / 2**30, 1),
+               "median_tokens": statistics.median(lengths), "attn_calls": attn.calls[before:]}
+        bench.append(row)
+        print("GRPO timing, generation:", json.dumps(row))
+
+    seen, prompts = set(), []
+    for ex in examples:
+        if ex["row_id"] not in seen and len(prompts) < tcfg["greedy_prompts"]:
+            seen.add(ex["row_id"])
+            prompts.append(prompt_ids(tok, ex["prompt"]))
+    greedy = greedy_config(tok, eos_ids, s["max_completion_length"])
+    plain = generate_ids(policy, prompts, greedy, cb_config(cfg, flash=False, max_requests=None))
+    flash = generate_ids(policy, prompts, greedy, cb_config(cfg, flash=True, max_requests=None))
+    correctness = agreement(plain, flash, tok, eos_ids, mode)
+    print("GRPO timing, E correctness (greedy, sdpa vs E):",
+          json.dumps({k: v for k, v in correctness.items() if k != "verdicts"}))
+
+    timers.clear()
+    t0 = time.perf_counter()
+    out = trainer.train()
+    train_s = time.perf_counter() - t0
+    split = phase_split(timers, out.global_step)
+    for i, part in enumerate(split, 1):
+        print(f"GRPO timing, step {i}:", json.dumps(part))
+    first = recorder.history[0] if recorder.history else {}
+    return {"benchmark": bench, "e_correctness": correctness, "kernel": kernel_info, "split": split,
+            "train_s": round(train_s, 1), "steps": out.global_step, "versions": versions,
+            "setting": {"group_microbatches": t["group_microbatches"], "flash": s["flash_kernel"]["enabled"],
+                        "max_requests_per_batch": s["cb_max_requests_per_batch"]},
+            "first_step": {k: first.get(k) for k in ("median_tokens", "outcomes", "informative_groups", "groups")},
+            "attn_problems": attn_switch_problems(attn.calls, policy.get_base_model(), True),
+            "gpu": torch.cuda.get_device_name(0)}
 
 
 # ---------------------------------------------------------------- push (CPU, online)

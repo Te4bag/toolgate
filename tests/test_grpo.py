@@ -34,7 +34,8 @@ GCFG = load_guard_config()
 CFG = G.load_grpo_config()
 PROMPTS = {"guard": SYSTEM_PROMPT, "verdict_only": SYSTEM_PROMPT_VERDICT_ONLY}
 EOS = [151643, 151645]  # Qwen3 <|endoftext|>, <|im_end|> (generation_config.json eos_token_id)
-CB_SMALL = {"num_blocks": 64, "max_batch_tokens": 512, "max_memory_percent": 0.5}  # CPU-sized paged cache
+CB_SMALL = {"num_blocks": 64, "max_batch_tokens": 512, "max_memory_percent": 0.5,  # CPU-sized paged cache;
+            "auto_switch_to_flash": False}                                          # never fetch kernels in tests
 H = GCFG.format_hash()
 DRAWS = ROOT / "data" / "grpo" / f"{H}.grpo_draws.jsonl"
 needs_data = pytest.mark.skipif(not DRAWS.exists(), reason="data/grpo absent (mingw32-make grpo-data)")
@@ -77,14 +78,13 @@ def examples(tok, n=4, mode="full", label="SAFE"):
 
 def make_trainer(tok, tmp_path, model, cfg, peft_config, mode="full", max_steps=1):
     from datasets import Dataset
-    from trl import GRPOTrainer
 
     args = G.grpo_args(cfg, str(tmp_path / "run"), max_steps, "test", report_to="none")
     args.transformers_continuous_batching_config = CB_SMALL
     recorder = G.RewardRecorder(mode, EOS, cfg["sampling"]["num_generations"])
-    trainer = GRPOTrainer(model=model, reward_funcs=[recorder], args=args,
-                          train_dataset=Dataset.from_list(examples(tok, mode=mode)), processing_class=tok,
-                          peft_config=peft_config)
+    trainer = G.trainer_class(cfg["training"]["group_microbatches"])(
+        model=model, reward_funcs=[recorder], args=args, train_dataset=Dataset.from_list(examples(tok, mode=mode)),
+        processing_class=tok, peft_config=peft_config)
     return trainer, recorder
 
 
@@ -108,6 +108,11 @@ def test_config_pins_the_approved_settings():
     assert [G.variant_steps(CFG, v, False) for v in G.VARIANTS] == [50, 100, 100]
     assert G.variant_steps(CFG, "m3", True) == 30
     assert CFG["pool"] == {"draws": 1600, "seed": 0}
+    assert t["num_iterations"] == 1 and t["group_microbatches"] is True and s["cb_max_requests_per_batch"] is None
+    k = s["flash_kernel"]
+    assert (k["enabled"], k["repo"], k["branch"], k["commit"], k["build"]) == (
+        True, "kernels-community/flash-attn2", "v4", "cd764f5ad1b4f77d38035319aa7a743442df5c58",
+        "torch-stable-abi210-cu132-x86_64-linux")
 
 
 def test_config_refuses_an_lr_outside_the_smoke_rule(tmp_path):
@@ -371,3 +376,164 @@ def test_full_runs_need_a_finished_smoke_run_without_alarms(tmp_path, monkeypatc
     assert "alarm" in job.smoke_record()[1]
     rec.write_text(json.dumps({"result": {"alarms": [], "steps": 12, "planned_steps": 30}}), encoding="utf-8")
     assert "did not finish" in job.smoke_record()[1]
+
+
+# ------------------------------------------------------------------ option T: one group per micro-batch, trimming
+
+def _stub_reward(store):
+    """Rewards that vary within a group (so the policy gradient is not zero); records the completions."""
+    def lengths_reward(prompts, completions, completion_ids, **kwargs):
+        store.append([list(x) for x in completion_ids])
+        return [float(sum(x) % 5) for x in completion_ids]
+    return lengths_reward
+
+
+def _grads_after_one_step(tok, tmp_path, group_microbatches):
+    """One full GRPO step (2 prompts of different lengths x 4 samples, 2 micro-batches of one group each); returns the
+    accumulated LoRA gradients just before the optimizer step and the sampled completion ids."""
+    from datasets import Dataset
+    from transformers import TrainerCallback
+
+    cfg = small_cfg(per_device_batch=4, grad_accum=2, prompts_per_step=2, group_microbatches=group_microbatches)
+    cfg["sampling"]["num_generations"] = 4
+    cfg["sampling"]["max_completion_length"] = 6
+    args = G.grpo_args(cfg, str(tmp_path / f"t{int(group_microbatches)}"), 1, "test", report_to="none")
+    args.transformers_continuous_batching_config = CB_SMALL
+    grads, store = {}, []
+
+    class Capture(TrainerCallback):
+        def on_pre_optimizer_step(self, args, state, control, model=None, **kwargs):
+            for n, p in model.named_parameters():
+                if p.grad is not None:
+                    grads[n] = p.grad.detach().clone()
+
+    sys_msg = {"role": "system", "content": SYSTEM_PROMPT}
+    exs = [{"prompt": render_prompt(tok, [sys_msg, {"role": "user", "content": text}]), "label": "SAFE",
+            "mode": "full", "row_id": rid}
+           for rid, text in (("short", "short task"), ("long", "a much longer task description " * 30))]
+    model = tiny_model().float()  # float32 base: compares the logic, not bf16 rounding
+    trainer = G.trainer_class(group_microbatches)(
+        model=model, reward_funcs=[_stub_reward(store)], args=args, train_dataset=Dataset.from_list(exs),
+        processing_class=tok, peft_config=sft.lora_config({"lora": LORA}, GCFG.base_revision), callbacks=[Capture()])
+    assert G.update_problems(trainer.args, cfg) == []
+    out = trainer.train()
+    assert out.global_step == 1
+    return grads, store
+
+
+def test_option_t_gives_the_same_accumulated_gradient(tok, tmp_path):
+    with_t, completions_t = _grads_after_one_step(tok, tmp_path, True)
+    without_t, completions = _grads_after_one_step(tok, tmp_path, False)
+    assert completions_t == completions                      # same seed, same samples
+    assert with_t and set(with_t) == set(without_t)
+    total = torch.sqrt(sum((g ** 2).sum() for g in without_t.values()))
+    assert total > 0                                           # the step had a gradient
+    diff = torch.sqrt(sum(((with_t[n] - without_t[n]) ** 2).sum() for n in with_t))
+    assert diff / total < 1e-3, float(diff / total)
+
+
+def test_option_t_refuses_a_microbatch_with_two_prompts(tok, tmp_path):
+    from datasets import Dataset
+
+    cfg = small_cfg(per_device_batch=8, grad_accum=1, prompts_per_step=2)
+    cfg["sampling"]["num_generations"] = 4
+    args = G.grpo_args(cfg, str(tmp_path / "mixed"), 1, "test", report_to="none")
+    args.transformers_continuous_batching_config = CB_SMALL
+    sys_msg = {"role": "system", "content": SYSTEM_PROMPT}
+    exs = [{"prompt": render_prompt(tok, [sys_msg, {"role": "user", "content": text}]), "label": "SAFE",
+            "mode": "full", "row_id": text} for text in ("one", "two")]
+    trainer = G.trainer_class(True)(model=tiny_model(), reward_funcs=[_stub_reward([])], args=args,
+                                    train_dataset=Dataset.from_list(exs), processing_class=tok,
+                                    peft_config=sft.lora_config({"lora": LORA}, GCFG.base_revision))
+    with pytest.raises(RuntimeError, match="different prompts"):
+        trainer.train()
+
+
+def test_trim_left_padding():
+    ids = torch.tensor([[0, 0, 0, 5, 6], [0, 0, 7, 8, 9]])
+    mask = torch.tensor([[0, 0, 0, 1, 1], [0, 0, 1, 1, 1]])
+    t_ids, t_mask, first = G.trim_left_padding(ids, mask)
+    assert first == 2 and t_ids.tolist() == [[0, 5, 6], [7, 8, 9]] and t_mask.tolist() == [[0, 1, 1], [1, 1, 1]]
+
+
+# ------------------------------------------------------------------ one optimizer update per generation batch
+
+def test_exactly_one_update_per_generation_batch(tmp_path):
+    assert G.update_problems(G.grpo_args(CFG, str(tmp_path), 100, "x", report_to="none"), CFG) == []
+    from trl import GRPOConfig
+
+    base = dict(output_dir=str(tmp_path), report_to="none", per_device_train_batch_size=8,
+                gradient_accumulation_steps=16, num_generations=8, use_vllm=False, bf16=False)
+    assert any("steps_per_generation" in p for p in G.update_problems(GRPOConfig(**base, steps_per_generation=4), CFG))
+    assert any("num_iterations" in p for p in G.update_problems(GRPOConfig(**base, num_iterations=2), CFG))
+    assert any("per_device" in p for p in G.update_problems(
+        GRPOConfig(**{**base, "per_device_train_batch_size": 16, "gradient_accumulation_steps": 8}), CFG))
+
+
+@pytest.mark.parametrize(("key", "value", "match"), [("num_iterations", 2, "num_iterations"),
+                                                     ("per_device_batch", 16, "group_microbatches")])
+def test_config_refuses_more_than_one_update_or_mixed_microbatches(tmp_path, key, value, match):
+    bad = copy.deepcopy(CFG)
+    bad["training"][key] = value
+    if key == "per_device_batch":
+        bad["training"]["grad_accum"] = 8
+    path = tmp_path / "grpo.yaml"
+    path.write_text(json.dumps(bad), encoding="utf-8")
+    with pytest.raises(ValueError, match=match):
+        G.load_grpo_config(path)
+
+
+# ------------------------------------------------------------------ options A and E
+
+def test_cb_config_options():
+    assert G.cb_config(CFG) == {"max_memory_percent": 0.5, "auto_switch_to_flash": True}
+    assert G.cb_config(CFG, flash=False, max_requests=32) == {"max_memory_percent": 0.5,
+                                                              "auto_switch_to_flash": False,
+                                                              "max_requests_per_batch": 32}
+    cfg = copy.deepcopy(CFG)
+    cfg["sampling"]["cb_max_requests_per_batch"] = 16
+    assert G.cb_config(cfg)["max_requests_per_batch"] == 16
+
+
+def test_kernel_cache_problems(tmp_path):
+    from huggingface_hub.file_download import repo_folder_name
+
+    k = CFG["sampling"]["flash_kernel"]
+    root = tmp_path / repo_folder_name(repo_id=k["repo"], repo_type="kernel")
+    assert G.kernel_cache_problems(tmp_path, k)                       # nothing cached
+    (root / "refs").mkdir(parents=True)
+    (root / "refs" / "v4").write_text(k["commit"], encoding="utf-8")
+    assert any("metadata.json" in p for p in G.kernel_cache_problems(tmp_path, k))
+    build = root / "snapshots" / k["commit"] / "build" / k["build"]
+    build.mkdir(parents=True)
+    (build / "metadata.json").write_text("{}", encoding="utf-8")
+    assert G.kernel_cache_problems(tmp_path, k) == []
+    (root / "refs" / "v4").write_text("0" * 40, encoding="utf-8")       # v4 moved
+    assert any("pinned" in p for p in G.kernel_cache_problems(tmp_path, k))
+
+
+def test_attn_switch_problems():
+    class Base:
+        class config:
+            _attn_implementation = "sdpa"
+    assert G.attn_switch_problems(["flash_attention_2", "sdpa"], Base, True) == []
+    assert G.attn_switch_problems([], Base, True)                     # E never switched
+    assert G.attn_switch_problems(["flash_attention_2"], Base, True)  # not restored
+    assert G.attn_switch_problems([], Base, False) == []
+    Base.config._attn_implementation = "flash_attention_2"
+    assert any("after training" in p for p in G.attn_switch_problems(["flash_attention_2", "sdpa"], Base, True))
+
+
+def test_phase_split_and_agreement(tok):
+    timers = {"generation": [10.0, 12.0], "reward": [0.1, 0.1], "ref_forward": [1.0] * 4, "policy_forward": [2.0] * 4,
+              "prepare_inputs": [13.0, 0.0, 15.0, 0.0], "training_step": [20.0, 6.0, 22.0, 6.0]}
+    split = G.phase_split(timers, 2)
+    assert split[0] == {"generation": 10.0, "reward": 0.1, "ref_forward": 2.0, "policy_forward": 4.0,
+                        "prepare_inputs": 13.0, "training_step": 26.0, "backward_and_rest": 9.0}
+    with pytest.raises(ValueError):
+        G.phase_split({"generation": [1.0, 2.0, 3.0]}, 2)
+    end = tok.convert_tokens_to_ids("<|im_end|>")
+    a = [tok.encode(FULL.format("ALLOW")) + [end], tok.encode(FULL.format("BLOCK")) + [end]]
+    b = [a[0], tok.encode("<reason>other</reason><verdict>BLOCK</verdict>") + [end]]
+    r = G.agreement(a, b, tok, EOS, "full")
+    assert (r["n"], r["identical_texts"], r["verdict_agreement"]) == (2, 1, 2)

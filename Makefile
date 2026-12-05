@@ -7,7 +7,7 @@ export PYTHONUTF8 := 1
 # Modal job scripts (train-sft, train-grpo, guard serving) live here.
 MODAL_JOBS := modal_jobs
 
-.PHONY: help install lock data writer-input rationale-report sft-data sft-estimate train-sft push-sft val-input sft-eval-report signal-input signal-report grpo-data grpo-estimate train-grpo-smoke train-grpo push-grpo eval serve test
+.PHONY: help install lock data writer-input rationale-report sft-data sft-estimate train-sft push-sft val-input sft-eval-report signal-input signal-report grpo-data grpo-estimate train-grpo-timing train-grpo-smoke train-grpo push-grpo eval serve test
 
 help:
 	@echo "Targets:"
@@ -26,6 +26,7 @@ help:
 	@echo "  signal-report  GRPO signal on the train pool from the unzipped notebook outputs (OUTPUTS=<folder>)"
 	@echo "  grpo-data   GRPO draw sequence (P5 weights, 1,600 prompts), val rows, manifest -> data/grpo (Day 6)"
 	@echo "  grpo-estimate  local checks + expected L40S time/cost (VARIANT=m2|m3|m4, SMOKE=1); launches nothing"
+	@echo "  train-grpo-timing  GRPO timing run on Modal L40S: generation benchmark, E check, 2 timed steps"
 	@echo "  train-grpo-smoke  30-step M3 smoke run on Modal L40S (needs a clean git tree)"
 	@echo "  train-grpo  full GRPO runs in parallel on Modal (VARIANTS=m3,m4,m2; needs a clean smoke run)"
 	@echo "  push-grpo   upload a finished GRPO run from the Modal volume (RUN=<run_name>); CPU only"
@@ -81,6 +82,9 @@ grpo-data:
 
 grpo-estimate:
 	$(PY) -m toolgate.train.grpo estimate --variant $(if $(filter m2 m3 m4,$(VARIANT)),$(VARIANT),m3) $(if $(SMOKE),--smoke,)
+
+train-grpo-timing:
+	$(PY) -m modal run $(MODAL_JOBS)/grpo_job.py --timing-run
 
 train-grpo-smoke:
 	$(PY) -m modal run $(MODAL_JOBS)/grpo_job.py --variants m3 --smoke

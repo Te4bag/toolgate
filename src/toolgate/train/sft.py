@@ -29,7 +29,7 @@ VARIANTS = ("m1", "m1v")
 REPO_NAMES = {"m1": "toolgate-m1-v1", "m1v": "toolgate-m1v-v1"}
 TRAIN_LIBS = ("torch", "transformers", "trl", "peft", "accelerate", "datasets", "huggingface_hub", "wandb",
               "safetensors", "numpy",
-              "tokenizers")
+              "tokenizers", "kernels")
 
 # vLLM 0.34.0 LoRA serving (docs/decisions.md 2026-12-04; citations in the step D notes):
 VLLM_LORA_RANKS = (1, 8, 16, 32, 64, 128, 256, 320, 512)  # vllm/config/lora.py:26 MaxLoRARanks

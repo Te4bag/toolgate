@@ -37,6 +37,24 @@
 | M2 | 50 | 78 min | 2.59 |
 | **Total** | | | **about 14.0** |
 
+**Amendment (user, 2026-12-05): speed.** The smoke run took ~290 s per step, against 84 s estimated. TRL's timers split one step into:
+- generation 25%;
+- reference forward 15%;
+- policy forward and backward 60%.
+
+The training cost is mostly padding: TRL pads every prompt of a step to the longest of the 16, which is 2.46× the real tokens on our draws.
+
+Approved:
+- **T:** one prompt group per micro-batch, leading padding trimmed. The gradient is unchanged, and a CPU test checks it.
+- **E:** FlashAttention 2 for generation only, from a kernel pinned at commit `cd764f5a`. Training stays on `sdpa`.
+- **A:** a cap on requests per continuous-batching forward, kept as an option and off by default.
+- **`kernels==0.19.1` pin.**
+- **A timing run before the new smoke run.**
+- **`disable_dropout=True`.**
+- **`min_p` dropped.**
+
+Steps, prompts per step, batch-std scope, reward, temperature, group size and draws are unchanged. The fallback of fewer steps would need a new decision. Cost estimates are recalibrated from the timing run.
+
 # Day 6 GRPO plan: reward, saturation, M3/M4 confound, budget (plan only)
 
 ## 1. TL;DR

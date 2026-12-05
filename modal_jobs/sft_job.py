@@ -34,6 +34,7 @@ TRAIN_PINS = [
     "tokenizers==0.23.3",
     "safetensors==0.8.0",
     "numpy==2.5.5",
+    "kernels==0.19.1",
 ]
 GPU = "L40S"  # configs/sft.yaml training.gpu; plan_run's metadata is checked against it before launch
 CKPT = "/ckpt"
