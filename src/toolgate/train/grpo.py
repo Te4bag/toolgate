@@ -467,12 +467,19 @@ def kernel_check(kcfg: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
 
     available = is_flash_attn_2_available(kernels_fallback_ok=True)
     module = get_kernel(kcfg["repo"], version=int(kcfg["branch"].lstrip("v")))
-    path = str(Path(module.__file__).resolve()).replace("\\", "/")
+    path = str(module.__file__)
     info = {"available": available, "module_path": path, "capability": list(torch.cuda.get_device_capability())}
     out = [] if available else ["FlashAttention 2 is not available from the kernel cache"]
-    if f"/snapshots/{kcfg['commit']}/build/{kcfg['build']}/" not in path:
-        out.append(f"kernel loaded from {path}, expected commit {kcfg['commit'][:12]} build {kcfg['build']}")
-    return info, out
+    return info, out + kernel_path_problems(path, kcfg)
+
+
+def kernel_path_problems(module_file: str, kcfg: Mapping[str, Any]) -> list[str]:
+    """The loaded kernel module's file, as imported (not symlink-resolved: the Hub cache keeps
+    snapshots/<commit>/build/<variant>/... as links into blobs/<hash>), lies in the pinned commit and build."""
+    path = str(module_file).replace("\\", "/")
+    if f"/snapshots/{kcfg['commit']}/build/{kcfg['build']}/" in path:
+        return []
+    return [f"kernel loaded from {path}, expected commit {kcfg['commit'][:12]} build {kcfg['build']}"]
 
 
 def alarm_callback(recorder: RewardRecorder, acfg: Mapping[str, Any], found: list[str]) -> Any:

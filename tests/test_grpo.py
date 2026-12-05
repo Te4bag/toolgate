@@ -537,3 +537,15 @@ def test_phase_split_and_agreement(tok):
     b = [a[0], tok.encode("<reason>other</reason><verdict>BLOCK</verdict>") + [end]]
     r = G.agreement(a, b, tok, EOS, "full")
     assert (r["n"], r["identical_texts"], r["verdict_agreement"]) == (2, 1, 2)
+
+
+def test_kernel_path_is_checked_as_imported_not_symlink_resolved():
+    """Timing run 2026-12-05: resolving the module path followed the Hub cache's snapshot symlink into blobs/<hash>
+    and lost the commit and build; the check reads the path as imported."""
+    k = CFG["sampling"]["flash_kernel"]
+    root = "/__modal/volumes/vo-x/kernels--kernels-community--flash-attn2"
+    good = f"{root}/snapshots/{k['commit']}/build/{k['build']}/__init__.py"
+    assert G.kernel_path_problems(good, k) == []
+    assert G.kernel_path_problems(f"{root}/blobs/fdbc8d13238075678a1ac06c332529b2154427a5", k)
+    assert G.kernel_path_problems(good.replace(k["commit"], "0" * 40), k)
+    assert G.kernel_path_problems(good.replace(k["build"], "torch-stable-abi210-cu130-x86_64-linux"), k)
