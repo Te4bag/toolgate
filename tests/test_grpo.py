@@ -342,6 +342,18 @@ def test_modal_image_is_the_sft_stack_without_vllm():
     assert job.GPU == CFG["training"]["gpu"]
 
 
+def test_pin_check_ignores_order_but_not_versions():
+    """The launcher's check failed on 2026-12-05 with identical versions listed in TRAIN_LIBS order."""
+    from importlib.metadata import version
+
+    job = _job()
+    local = {k: version(k) for k in sft.TRAIN_LIBS}  # what plan_run records, in TRAIN_LIBS order
+    assert [f"{k}=={v}" for k, v in local.items()] != list(job.TRAIN_PINS)  # the order differs
+    assert job.pins_match(local)
+    assert not job.pins_match({**local, "torch": "2.14.0"})
+    assert not job.pins_match({k: v for k, v in local.items() if k != "numpy"})
+
+
 def test_full_runs_need_a_finished_smoke_run_without_alarms(tmp_path, monkeypatch):
     job = _job()
     monkeypatch.setattr(job, "RUNS", tmp_path)

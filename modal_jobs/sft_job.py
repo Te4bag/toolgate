@@ -138,7 +138,7 @@ def main(variant: str = "m1", smoke: bool = False, push_only: str = "") -> None:
     data, meta = plan_run(variant, smoke)
     if meta["gpu"] != GPU:
         raise RuntimeError(f"configs/sft.yaml asks for {meta['gpu']}, this job runs on {GPU}")
-    if [f"{k}=={v}" for k, v in meta["versions"].items()] != TRAIN_PINS:
+    if sorted(f"{k}=={v}" for k, v in meta["versions"].items()) != sorted(TRAIN_PINS):  # order-free
         raise RuntimeError(f"local libraries {meta['versions']} differ from the image pins")
     p = meta["preflight_all"]
     print(f"{meta['run_name']}: git {meta['git_sha'][:8]}, {meta['data_file']} sha256 {meta['data_sha256'][:12]}, "

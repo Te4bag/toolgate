@@ -119,6 +119,11 @@ def push_adapter(run_name: str) -> dict:
         volume.commit()
 
 
+def pins_match(versions: dict) -> bool:
+    """Local library versions equal the image pins, in any order (TRAIN_LIBS and TRAIN_PINS list them differently)."""
+    return sorted(f"{k}=={v}" for k, v in versions.items()) == sorted(TRAIN_PINS)
+
+
 RUNS = Path("data/grpo/runs")
 
 
@@ -185,7 +190,7 @@ def main(variants: str = "m3", smoke: bool = False, push_only: str = "") -> None
         if meta["config"]["training"]["gpu"] != GPU:
             raise RuntimeError(f"configs/grpo.yaml asks for {meta['config']['training']['gpu']}, "
                                f"this job runs on {GPU}")
-        if [f"{k}=={x}" for k, x in meta["versions"].items()] != TRAIN_PINS:
+        if not pins_match(meta["versions"]):
             raise RuntimeError(f"local libraries {meta['versions']} differ from the image pins")
         print(f"{meta['run_name']}: git {meta['git_sha'][:8]}, draws {meta['data_sha256'][:12]}, start "
               f"{meta['start'] or 'base + new LoRA'}, mode {meta['mode']}, prompts checked (max "
