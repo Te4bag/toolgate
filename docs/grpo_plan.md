@@ -22,6 +22,21 @@
 - **Smoke-run rule:** if after 30 steps the mean reward is flat and the informative share is unchanged, LR may be raised to 2e-5 once, before the full runs. After that the settings are frozen, and the decision is logged in `docs/decisions.md`.
 - Order: `reward.py` and `tests/test_reward.py` first ([R], reviewed by the user), then the rest.
 
+**Amendment (user, 2026-12-05, option b): no vLLM.** vllm 0.34.0 pins torch==2.14.0 and transformers<5.23, which conflicts with the SFT stack (torch 2.15.0, transformers 5.26.0), and TRL 1.19 accepts only vLLM ≤0.34.x. GRPO therefore generates with transformers continuous batching inside TRL (`use_vllm=False`, `use_transformers_continuous_batching=True`) on the SFT image. Where the plan below says "colocated vLLM", read "transformers continuous batching".
+- **Sampling:** all fields are explicit, and the container prints and asserts the effective generation config before step 1. Qwen3's generation_config.json defaults cannot apply (`trl/trainer/grpo_trainer.py:1253-1283`; transformers `continuous_api.py:1302, 1411, 721`; `generation/utils.py:1649-1664`).
+- **Precision:** bf16 mixed precision is off, because TRL's continuous-batching path casts the policy, LoRA weights included, to bf16 when it is on (`grpo_trainer.py:1913-1914`). The base stays bf16 and the LoRA weights stay float32, which the container asserts.
+- **Adapter active during generation:** `peft/peft_model.py:1025-1032`, `peft/tuners/lora/layer.py:1182-1203`, and tested. The smoke run logs the first step's median completion length (M1 is expected near 71 tokens) and its FAIL share.
+- **Risks that no longer apply:** the vllm pin conflict, the colocated vLLM getting no revision argument, and prefix caching.
+- **Budget:** 10 FLOP per token per parameter (no old-log-prob forward without vLLM, `grpo_trainer.py:2810-2826`), plus generation assumed at 30 s per step until the smoke run measures it. Estimated on the real draws (`mingw32-make grpo-estimate`):
+
+| Run | Steps | Est. time | Est. $ |
+|---|---|---|---|
+| Smoke (M3 settings) | 30 | 47 min | 1.56 |
+| M3 | 100 | 151 min | 5.00 |
+| M4 | 100 | 147 min | 4.87 |
+| M2 | 50 | 78 min | 2.59 |
+| **Total** | | | **about 14.0** |
+
 # Day 6 GRPO plan: reward, saturation, M3/M4 confound, budget (plan only)
 
 ## 1. TL;DR

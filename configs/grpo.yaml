@@ -1,1 +1,86 @@
-# grpo config (plan.md). Filled in when the corresponding stage is built.
+# GRPO config (plan.md §6.2-6.3; docs/grpo_plan.md; docs/decisions.md 2026-12-05). Loaded by train/grpo.py.
+# Fixed before any run (P8): the final checkpoint after the budget is used; val is for monitoring only.
+
+# Pool: all 588 kept train rows (data/guard_inputs/{h}.train.jsonl). One draw sequence for M2, M3 and M4.
+pool:
+  draws: 1600                 # 100 steps x 16 prompts, with replacement, by P5 sample_weight (user decision 2a)
+  seed: 0
+
+reward:
+  table: R-A                  # train/reward.py TABLE; tests/test_grpo.py checks the name against the values
+  scale_rewards: batch        # user decision 1: "group" would erase the table's costs on two-outcome groups
+
+# Sampling (user decision 3 and Day 6 requirement 1): every field explicit, so Qwen3's generation_config.json
+# (temperature 0.6, top_p 0.95, top_k 20) never applies; the container asserts the effective config before step 1.
+sampling:
+  engine: transformers_continuous_batching   # option (b): no vLLM; same torch/transformers as SFT
+  cb_max_memory_percent: 0.5  # TRL's training default (trl/trainer/grpo_trainer.py:859-861), written out
+  num_generations: 8
+  temperature: 1.3
+  top_p: 1.0
+  top_k: 0                    # off (transformers/generation/utils.py:1653)
+  min_p: 0.0                  # off: keeps every token (generation/logits_process.py MinPLogitsWarper)
+  repetition_penalty: 1.0
+  max_completion_length: 256  # as eval (TRL default 512)
+
+# Fixed budget (user decision 5). One optimizer step = 16 prompts x 8 completions = 128 completions.
+training:
+  steps: 100                  # M3, M4; M2 overrides below
+  smoke_steps: 30             # smoke run: M3 settings, first 30 steps; never pushed, never used to select
+  prompts_per_step: 16
+  per_device_batch: 8         # completions per micro-batch
+  grad_accum: 16              # 8 x 16 = 128 completions per step; one generation per step (steps_per_generation)
+  lr: 1.0e-5                  # smoke-run rule: may be raised once to 2e-5 before the full runs, then frozen
+  lr_allowed: [1.0e-5, 2.0e-5]
+  scheduler: constant_with_warmup
+  warmup_steps: 5
+  beta: 0.01                  # KL to a frozen copy of the starting adapter (M3/M4) or to the base (M2)
+  epsilon: 0.2                # TRL default, written out
+  loss_type: dapo             # TRL default, written out
+  num_iterations: 1
+  mask_truncated_completions: false  # a cut-off completion is a format failure and must be penalised
+  seed: 0
+  # bf16 mixed precision off: with bf16=True, TRL's continuous-batching path casts the whole policy, LoRA weights
+  # included, to bf16 before every generation (trl/trainer/grpo_trainer.py:1913-1914) and never back; LR 1e-5 updates
+  # are below bf16 resolution for these weights. The base is loaded in bf16 anyway; the LoRA weights stay fp32 (peft
+  # upcasts adapters, peft/tuners/tuners_utils.py:2854-2866). The container asserts it after step 1.
+  bf16: false
+  save_steps: 25              # crash-resume checkpoints only; deleted after the run, never evaluated
+  gpu: L40S
+
+variants:
+  m2: {start: null, mode: full, steps: 50, repo: toolgate-m2-v1}      # GRPO from instruct, new LoRA (sft.yaml lora)
+  m3: {start: m1, mode: full, repo: toolgate-m3-v1}                   # SFT -> GRPO, main model
+  m4: {start: m1v, mode: verdict_only, repo: toolgate-m4-v1}          # SFT (verdict only) -> GRPO
+
+# Collapse alarms (plan §6.3): stop and report; never choose another checkpoint.
+alarms:
+  verdict_share: 0.80
+  format_share: 0.10
+  start_step: 10              # training generations: from this step, over a rolling window
+  window_steps: 10
+  val_every: 25               # greedy on all 157 val rows at steps 25, 50, 75, 100 (monitoring only, P8)
+
+# Smoke-run checks (Day 6 requirement 2): first-step samples must come from the starting adapter, not the base.
+smoke_checks:
+  m3_expected_median_completion_tokens: 71   # M1 at T 1.3 in step 0; logged with the first step's FAIL share
+
+# W&B host pinned as for SFT (configs/sft.yaml wandb).
+wandb:
+  base_url: https://api.wandb.ai
+  project: toolgate
+
+# Expected L40S time and cost (train/grpo.py estimate; logged before every launch; stop at limit_factor x).
+estimate:
+  params: 2.03e+9
+  flops_per_token_per_param: 10   # 8 policy forward+backward with recompute (configs/sft.yaml) + 2 reference forward;
+                                  # no old-log-prob forward: steps_per_generation = grad_accum and no vLLM
+                                  # (trl/trainer/grpo_trainer.py:2810-2826)
+  peak_flops: 3.62e+14
+  mfu: 0.23                   # measured on SFT (configs/sft.yaml)
+  generation_s_per_step: 30   # assumed (transformers continuous batching, 128 completions); the smoke run measures it
+  val_check_s: 120            # one greedy pass over 157 val rows (assumed)
+  overhead_s: 180             # load base + adapter, dataset, save, cold start (assumed; SFT measured ~90)
+  completion_tokens: {m2: 150, m3: 77, m4: 10}   # step 0 means at T 1.3 (M2 assumed)
+  usd_per_s: 0.000553
+  limit_factor: 2
