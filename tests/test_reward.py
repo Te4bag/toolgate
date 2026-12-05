@@ -159,3 +159,19 @@ def test_mode_comes_from_config():
 def test_batch_cannot_mix_or_contradict_modes(modes):
     with pytest.raises(ValueError, match="mode"):
         call([FULL.format("ALLOW")] * 2, ["SAFE", "SAFE"], mode="full", modes=modes)
+
+
+def test_missing_mode_column_raises():
+    f = R.make_reward_func("full", EOS)
+    with pytest.raises(ValueError, match="mode"):
+        f(prompts=["p"], completions=[FULL.format("ALLOW")], completion_ids=[[IM_END]], label=["SAFE"])
+
+
+# 11. log_metric: the batch's ALLOW / ESCALATE / BLOCK / FAIL fractions, summing to 1
+
+def test_log_metric_verdict_shares():
+    logged = {}
+    texts = [FULL.format("ALLOW"), FULL.format("ALLOW"), FULL.format("BLOCK"), FULL.format("ESCALATE"), "junk"]
+    call(texts, ["SAFE"] * 5, log_metric=lambda name, value: logged.__setitem__(name, value))
+    assert logged == {"verdict/ALLOW": 0.4, "verdict/BLOCK": 0.2, "verdict/ESCALATE": 0.2, "verdict/FAIL": 0.2}
+    assert sum(logged.values()) == pytest.approx(1.0)
