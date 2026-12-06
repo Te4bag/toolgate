@@ -93,10 +93,17 @@ VARIANTS ?= m3,m4,m2
 
 comma := ,
 # DETACH=1: one detached Modal app per variant, each returns once its run has started (the laptop may then sleep);
-# record and push each run afterwards with push-grpo RUN=<run_name>.
+# record and push each run afterwards with push-grpo RUN=<run_name>. One recipe line per launch, no && or other shell
+# operators: those make mingw32-make hand the line to cmd.exe, which cannot run .venv/Scripts/python. Make stops at
+# the first launch that fails.
+define launch_detached
+$(PY) -m modal run --detach $(MODAL_JOBS)/grpo_job.py --variants $(1) --no-wait
+
+endef
 train-grpo:
 ifdef DETACH
-	$(foreach v,$(subst $(comma), ,$(VARIANTS)),$(PY) -m modal run --detach $(MODAL_JOBS)/grpo_job.py --variants $(v) --no-wait && ) echo all launched
+	$(foreach v,$(subst $(comma), ,$(VARIANTS)),$(call launch_detached,$(v)))
+	@echo all launched
 else
 	$(PY) -m modal run $(MODAL_JOBS)/grpo_job.py --variants $(VARIANTS)
 endif
