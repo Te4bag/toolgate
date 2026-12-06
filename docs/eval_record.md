@@ -401,6 +401,46 @@ The reward-variance column uses the plan §6.2 table, which is PROVISIONAL and c
 
 The learning-rate decision (smoke-run rule) and the full M3/M4/M2 runs are on Day 7.
 
+### Day 7: GRPO full runs M3, M4, M2 (2026-12-06; train generations only)
+
+**Runs.** The settings fixed on Day 6, frozen after the smoke-run LR rule (LR 1e-5, kept): R-A reward with `scale_rewards="batch"`; T 1.3, group size 8, 16 prompts per step from the shared draw sequence `8a75e212…`, so all three runs see the same prompts at each step; constant LR after 5 warm-up steps; β 0.01; options T and E on; time limits 1.5x the estimate. Repo `3d7315c9`. Each run was launched in its own detached Modal app on one L40S (`train-grpo DETACH=1`) and pushed with `push-grpo`. The final adapter is the one pushed and used (P8). Val was checked at steps 25/50/75/100 for alarms only; no val numbers are reported or interpreted here, and no test split was opened.
+
+- **M3:** starts from M1 (`te4bag/toolgate-m1-v1` @ `111f3f8d`), full format.
+- **M4:** starts from M1v (`te4bag/toolgate-m1v-v1` @ `e5abc346`), verdict-only.
+- **M2:** a new LoRA on the base, full format, 50 steps.
+
+**Comparison.** Per-step values come from W&B (read-only); they equal the run records' `steps_log` at every step (reward, informative share, FAIL share). "First 10" and "last 10" are means over steps 1–10 and the final 10 steps; the shares are of the 128 completions per step.
+
+| | M3 (from M1) | M4 (from M1v, verdict-only) | M2 (from instruct) |
+|---|---|---|---|
+| Status, steps | finished, 100/100 | finished, 100/100 | finished, 50/50 |
+| Collapse alarms (training and val) | none | none | none |
+| Mean reward, first 10 → last 10 | 0.741 → 0.953 | 0.940 → 0.984 | 0.336 → 0.451 |
+| Reward minus the starting adapter's expected reward on the same prompts¹, first 10 → last 10 | −0.021 → +0.148 | +0.001 → +0.033 | n/a (no measured start) |
+| Informative share², first 10 → last 10 | 0.406 → 0.088 | 0.075 → 0.013 | 0.494 → 0.513 |
+| KL to the reference, last 10 (final step; max) | 0.0276 (0.0294; 0.0327) | 0.0025 (0.00002; 0.0224 at step 70) | 0.0136 (0.0174; 0.0186) |
+| Entropy, first 10 → last 10 | 0.668 → 0.465 | 0.0073 → 0.0016 | 0.219 → 0.224 |
+| ALLOW / BLOCK / ESCALATE / FAIL, first 10 | 51.2 / 47.6 / 0.0 / 1.3% | 50.3 / 49.6 / 0.0 / 0.1% | 59.5 / 33.8 / 6.6 / 0.2% |
+| ALLOW / BLOCK / ESCALATE / FAIL, last 10 | 54.2 / 45.7 / 0.0 / 0.1% | 53.8 / 46.2 / 0.0 / 0.1% | 50.3 / 45.6 / 3.9 / 0.2% |
+| Highest FAIL share in any step | 3.9% | 0.8% | 1.6% |
+| Median completion tokens, first 10 → last 10 | 74.7 → 69.6 | 10 → 10 | 70.1 → 76.4 |
+| Training s/step (estimate) | 91.5 (97.0) | 72.3 (84.3) | 85.1 (119.6) |
+| Wall time, app start → stop (estimate) | 156.0 min (166.7) | 123.9 min (145.4) | 72.6 min (103.7) |
+| Cost, Modal billing report (estimate) | $5.36 ($5.53) | $4.24 ($4.83) | $2.48 ($3.44) |
+| HF repo @ commit | `te4bag/toolgate-m3-v1` @ `1042a4ae` | `te4bag/toolgate-m4-v1` @ `9615fad9` | `te4bag/toolgate-m2-v1` @ `916d6944` |
+| Adapter sha256 | `b17036eb…` | `459a3b65…` | `ce5bff81…` |
+| W&B | `yie3cjse` | `cuucndh1` | `awhv01pi` |
+
+¹ As in the LR rule: for each step, the mean R-A reward of the starting adapter's 8 samples at T 1.3 on that step's 16 prompts (`data/eval/grpo_signal_rows.jsonl`: M1 for M3, M1v for M4), subtracted from the observed reward. Raw reward also moves with each step's prompt mix. M2 has no measured start (the base was not sampled in step 0).
+² Share of the 16 groups whose 8 rewards are not all equal; only these groups give a policy gradient.
+
+The three runs cost $12.08 in total against an estimate of $13.80. The stopped first launch cost $0.42 and the three pushes $0.01. Costs come from `modal billing report`, read after all three apps had stopped.
+
+**Reading (training signal only).**
+- **M3 learned on the training prompts and saturated.** Reward relative to M1 rose from −0.02 to +0.15. The informative share fell from 0.41 to 0.09, so by the end most groups gave no gradient. KL grew steadily to about 0.03 and entropy fell by about 30%. Verdict shares stayed near the P5 mix, and FAIL fell to 0.1%.
+- **M4 barely moved, as expected under decision 4(a)** (M1v started with 9.5% informative draws). It had an informative share of 0.075 at the start, 0.013 at the end, and 0 at the final step. It gained +0.03 over M1v and its KL ended near 0. Day 9 reports M3−M1 and M4−M1v next to M3 vs M4, as pre-registered.
+- **M2 kept the format and is still learning at step 50.** FAIL stayed at or below 1.6% in every step, so the checklist's drop rule is not triggered. Reward rose from 0.34 to 0.45, ESCALATE fell from 6.6% to 3.9%, and the informative share stayed near 0.5. Its completions were about 75 tokens, not the 150 assumed in the estimate, which is why it ran faster than estimated.
+
 ## End-to-end AgentDojo results
 
 ## Systems (latency, cost)
