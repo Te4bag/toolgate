@@ -2,16 +2,25 @@
 
     .venv\\Scripts\\python -m modal run modal_jobs/grpo_job.py --variants m3 --smoke   (make train-grpo-smoke)
     .venv\\Scripts\\python -m modal run modal_jobs/grpo_job.py --variants m3,m4,m2         (mingw32-make train-grpo)
+    .venv\\Scripts\\python -m modal run --detach modal_jobs/grpo_job.py --variants m3 --no-wait
+                                                   (mingw32-make train-grpo DETACH=1: one detached app per variant)
 
 Before anything is launched, the local entrypoint refuses a dirty git tree, checks the draw and val files against
 data/grpo's manifest, renders every prompt and checks it against TRL's tokenisation, and prints the expected time and
 cost per run (train/grpo.py plan_run). Full runs also need a finished smoke-run record (data/grpo/runs/m3-smoke-*.json)
 without a collapse alarm (docs/grpo_plan.md). Then a CPU-only pre-flight per run checks the HF token (write access;
-for a full run, a free target repo) and the W&B key on the pinned host, downloads the pinned base and, for M3/M4,
+for a full run, a free target repo and no folder of the same run on toolgate-ckpt) and the W&B key on the pinned
+host, downloads the pinned base and, for M3/M4,
 the starting adapter (pinned commit, sha256 checked) into the toolgate-hf-cache volume. GPU functions start only if
 every pre-flight passes; full runs start in parallel (one L40S each) and each is pushed when it finishes.
 The Modal timeout is limit_factor x the expected job time; a callback stops training at limit_factor x the expected
 training time. Smoke runs save to the volume only.
+
+A run that stops early (collapse alarm, time limit) still writes run_config.json with its status, the step reached,
+the reason and the last metrics; it is never pushed. push-grpo (--push-only) refuses such a run but still writes the
+local record in data/grpo/runs. --no-wait (detached launches) starts the run and returns: Modal keeps only the last
+triggered function of a detached local entrypoint alive (modal/cli/run.py:363-367), so each variant gets its own app,
+and each finished run is pushed later with push-grpo.
 
 Generation is transformers continuous batching inside TRL (no vLLM: decision 2026-12-05), so the image is the SFT image.
 Modal secrets: `toolgate-hf` (HF_TOKEN, write), `toolgate-wandb` (WANDB_API_KEY, WANDB_ENTITY).
@@ -91,17 +100,24 @@ def timing(data: bytes, val: bytes, meta: dict, adapter_dir: str | None) -> dict
     return run_timing(data, val, meta, adapter_dir)
 
 
-@app.function(image=cpu_image, secrets=[hf_secret, wandb_secret], volumes={HF_CACHE: hf_cache}, timeout=1800)
-def preflight(meta: dict, repo_name: str | None) -> dict:
-    """CPU only, before any GPU: HF token, W&B, base snapshot, and the starting adapter at its pinned commit."""
+@app.function(image=cpu_image, secrets=[hf_secret, wandb_secret], volumes={CKPT: volume, HF_CACHE: hf_cache},
+              timeout=1800)
+def preflight(meta: dict, repo_name: str | None, run_folder: str | None = None) -> dict:
+    """CPU only, before any GPU: HF token, W&B, base snapshot, the starting adapter at its pinned commit and, for full
+    runs (run_folder), no folder of the same run on the checkpoint volume."""
     os.environ["WANDB_BASE_URL"] = meta["wandb"]["base_url"]
     from huggingface_hub import snapshot_download
 
     from toolgate.eval.sft_eval import adapter_problems
-    from toolgate.train.grpo import fetch_kernel
+    from toolgate.train.grpo import fetch_kernel, run_folder_problems
     from toolgate.train.sft import fetch_base, hf_preflight, wandb_preflight
 
+    folder_problems = []
+    if run_folder:
+        volume.reload()
+        folder_problems = run_folder_problems(CKPT, run_folder)
     hf = hf_preflight(os.environ["HF_TOKEN"], repo_name)
+    hf["problems"] = folder_problems + hf["problems"]
     wb = wandb_preflight(meta["wandb"]["base_url"], os.environ.get("WANDB_ENTITY") or None)
     if hf["problems"] or wb["problems"]:
         return {"hf": hf, "wandb": wb, "base": None, "adapter_dir": None, "kernel": None,
@@ -125,8 +141,9 @@ def preflight(meta: dict, repo_name: str | None) -> dict:
 
 @app.function(image=cpu_image, secrets=[hf_secret], volumes={CKPT: volume, HF_CACHE: hf_cache}, timeout=900)
 def push_adapter(run_name: str) -> dict:
-    """CPU only, online: check the finished full run on the volume (budget reached, no alarm, vLLM LoRA check) and
-    upload it to the variant's private HF repo; push.json stays on the volume."""
+    """CPU only, online: check the run on the volume (finished, budget reached, no alarm, vLLM LoRA check) and upload
+    it to the variant's private HF repo; push.json stays on the volume. A refused run returns its run config and the
+    reasons instead of raising, so the launcher can record it."""
     volume.reload()
     from toolgate.train.grpo import push_saved
 
@@ -182,15 +199,20 @@ def _print_preflight(name: str, pre: dict, meta: dict) -> None:
 
 
 @app.local_entrypoint()
-def main(variants: str = "m3", smoke: bool = False, push_only: str = "", timing_run: bool = False) -> None:
+def main(variants: str = "m3", smoke: bool = False, push_only: str = "", timing_run: bool = False,
+         no_wait: bool = False) -> None:
     from toolgate.train.grpo import _git, format_estimate, plan_run
 
+    if no_wait and (smoke or timing_run or push_only):
+        raise RuntimeError("--no-wait is for full runs only: smoke and timing records are written by this process")
     if push_only:
         if _git("status", "--porcelain"):
             raise RuntimeError("git tree is not clean; commit first so the push records its code")
         pushed = push_adapter.remote(push_only)
         out = _write_run(push_only, {**pushed["run_config"], "push": pushed["push"],
-                                     "push_git_sha": _git("rev-parse", "HEAD")})
+                                     "push_refused": pushed["refused"], "push_git_sha": _git("rev-parse", "HEAD")})
+        if pushed["refused"]:
+            raise RuntimeError(f"not pushed (local record written to {out}): {pushed['refused']}")
         print(json.dumps(pushed["push"], indent=1))
         print(f"-> {out}")
         return
@@ -236,7 +258,7 @@ def main(variants: str = "m3", smoke: bool = False, push_only: str = "", timing_
 
     pres = {}
     for v, (_, _, meta) in planned.items():  # CPU pre-flights, one per run; no GPU has started
-        pre = preflight.remote(meta, None if smoke else meta["repo_name"])
+        pre = preflight.remote(meta, None if smoke else meta["repo_name"], None if smoke else meta["run_name"])
         _print_preflight(meta["run_name"], pre, meta)
         if pre["problems"]:
             raise RuntimeError(f"[{meta['run_name']}] pre-flight failed, nothing launched on a GPU: {pre['problems']}")
@@ -249,7 +271,13 @@ def main(variants: str = "m3", smoke: bool = False, push_only: str = "", timing_
         fn = train.with_options(timeout=meta["estimate"]["limit_total_s"])
         calls[v] = fn.spawn(v, data, val, meta, smoke, pres[v]["adapter_dir"])
         started[v] = time.monotonic()
-        print(f"[{meta['run_name']}] started")
+        print(f"[{meta['run_name']}] started (call {calls[v].object_id})")
+    if no_wait:
+        print(f"Not waiting (app {app.app_id}). Follow with `modal app logs {app.app_id}`. When a run has finished "
+              "or stopped, record it (and push it if it finished) with:")
+        for _, _, meta in planned.values():
+            print(f"  mingw32-make push-grpo RUN={meta['run_name']}")
+        return
 
     failures = {}
     for v, call in calls.items():
@@ -265,12 +293,12 @@ def main(variants: str = "m3", smoke: bool = False, push_only: str = "", timing_
         record = {"meta": meta, "preflight": pres[v], "result": result}
         out = _write_run(meta["run_name"], record)
         first = result.get("first_step") or {}
-        print(f"[{meta['run_name']}] steps {result['steps']}/{result['planned_steps']}, alarms "
+        print(f"[{meta['run_name']}] {result.get('status')}: steps {result['steps']}/{result['planned_steps']}, alarms "
               f"{result['alarms'] or 'none'}, {result['s_per_step']} s/step "
               f"(expected {meta['estimate']['s_per_step']}), "
               f"first step: median {first.get('median_tokens')} tokens, FAIL share {first.get('fail_share')}, "
               f"W&B {result['wandb_url']}")
-        if not smoke and not result["alarms"]:
+        if not smoke and result.get("status") == "finished":
             pushed = push_adapter.remote(meta["run_name"])
             result["repo_id"] = pushed["push"]["repo_id"]
             out = _write_run(meta["run_name"], {**record, "push": pushed["push"]})

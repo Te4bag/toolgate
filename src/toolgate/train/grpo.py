@@ -113,8 +113,8 @@ def check_prompts(examples: Sequence[Mapping[str, str]], tokenizer: Any) -> list
 def estimate(prompt_lengths: Sequence[int], cfg: Mapping[str, Any], variant: str, steps: int) -> dict[str, Any]:
     """Expected L40S seconds and USD: training compute over the real tokens of the first steps' prompts (each sampled
     num_generations times with the expected completion length; option T removes the padding), at the mfu measured
-    in the timing run, plus measured or assumed generation, loop, val checks and overhead; stop limits at estimate.limit_factor x. Also the
-    fastest and slowest step (prompt lengths vary between steps)."""
+    in the timing run, plus measured or assumed generation, loop, val checks and overhead; stop limits at
+    estimate.limit_factor x. Also the fastest and slowest step (prompt lengths vary between steps)."""
     e, s, t = cfg["estimate"], cfg["sampling"], cfg["training"]
     p = t["prompts_per_step"]
     n = steps * p
@@ -182,6 +182,32 @@ class RewardRecorder:
             log_metric("completions/median_tokens", float(entry["median_tokens"]))
             log_metric("groups/informative_share", entry["informative_groups"] / entry["groups"])
         return rewards
+
+
+def run_status(alarms: Sequence[str], time_limit: str | None, steps_done: int, planned: int) -> str:
+    """How a run ended: "alarm" (collapse alarm), "time_limit" (stop callback), "incomplete" (fewer steps for any
+    other reason) or "finished" (the full budget, no alarm). Only "finished" runs are pushed."""
+    if alarms:
+        return "alarm"
+    if time_limit:
+        return "time_limit"
+    return "finished" if steps_done == planned else "incomplete"
+
+
+def last_logged(log_history: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """The last per-step training log (Trainer.state.log_history entries carry "step": transformers trainer.py:4253;
+    TRL's step logs carry "reward"); None before the first log."""
+    steps = [dict(h) for h in log_history if "reward" in h]
+    return steps[-1] if steps else None
+
+
+def run_folder_problems(root: str | Path, run_name: str) -> list[str]:
+    """Full runs start clean: a folder of the same run on the checkpoint volume (a stopped launch at the same git
+    sha) would be resumed or overwritten, so the pre-flight refuses it. Never deleted automatically."""
+    if (Path(root) / run_name).exists():
+        return [f"run folder {run_name} is already on toolgate-ckpt (an earlier launch at this git sha); clear it "
+                f"with: modal volume rm toolgate-ckpt {run_name} -r"]
+    return []
 
 
 def window_alarms(history: Sequence[Mapping[str, Any]], step: int, acfg: Mapping[str, Any]) -> list[str]:
@@ -829,7 +855,7 @@ def run(variant: str, data: bytes, val: bytes, meta: Mapping[str, Any], out_root
     import wandb
     from datasets import Dataset
 
-    from toolgate.train.sft import BASE_LOAD, base_load_state, time_limit_callback
+    from toolgate.train.sft import BASE_LOAD, TimeLimitReached, base_load_state, time_limit_callback
 
     cfg, mode, steps = meta["config"], meta["mode"], meta["steps"]
     t, s = cfg["training"], cfg["sampling"]
@@ -881,9 +907,40 @@ def run(variant: str, data: bytes, val: bytes, meta: Mapping[str, Any], out_root
 
     checkpoints = sorted(Path(out_dir).glob("checkpoint-*"))
     start_t = time.monotonic()
-    out = trainer.train(resume_from_checkpoint=str(checkpoints[-1]) if checkpoints else None)
+    time_limit = None
+    try:
+        out = trainer.train(resume_from_checkpoint=str(checkpoints[-1]) if checkpoints else None)
+    except TimeLimitReached as e:  # recorded below like an alarm stop; never pushed
+        time_limit, out = str(e), None
     train_s = time.monotonic() - start_t
     mark = time.monotonic()
+    done = trainer.state.global_step
+    status = run_status(alarms, time_limit, done, steps)
+    if status != "finished":  # alarm, time limit or short run: record it, keep no adapter and no checkpoint (P8)
+        for c in Path(out_dir).glob("checkpoint-*"):
+            shutil.rmtree(c)
+        first = recorder.history[0] if recorder.history else None
+        result = {"variant": variant, "smoke": smoke, "status": status,
+                  "stop_reason": "; ".join(alarms) if alarms else time_limit, "steps": done, "planned_steps": steps,
+                  "alarms": alarms, "train_s": round(train_s), "s_per_step": round(train_s / max(done, 1), 1),
+                  "last_metrics": last_logged(trainer.state.log_history),
+                  "last_step": recorder.history[-1] if recorder.history else None,
+                  "first_step": None if first is None else {
+                      "median_tokens": first["median_tokens"],
+                      "fail_share": first["outcomes"]["FAIL"] / first["n"], "outcomes": first["outcomes"],
+                      "informative_share": first["informative_groups"] / first["groups"]},
+                  "val": val_log, "steps_log": recorder.history, "generation": gen_info, "versions": versions,
+                  "python": platform.python_version(), "gpu": torch.cuda.get_device_name(0),
+                  "wandb_url": run_.url if run_ else None, "repo_id": None}
+        Path(out_dir).mkdir(parents=True, exist_ok=True)
+        Path(out_dir, "run_config.json").write_text(json.dumps({"meta": meta, "result": result}, indent=1,
+                                                               default=str) + "\n", encoding="utf-8")
+        print(f"GRPO stopped ({status}) at step {done}/{steps}: {result['stop_reason']}")
+        wandb.finish(exit_code=1)
+        timings["save_s"] = round(time.monotonic() - mark)
+        timings["run_s"] = round(time.monotonic() - t_run)
+        result["timings"] = timings
+        return result
     pol_after, pol_after_problems = policy_problems(trainer.model, meta["start"], t["beta"])
     if pol_after_problems:
         raise RuntimeError(f"policy changed during training: {pol_after_problems}")
@@ -901,7 +958,8 @@ def run(variant: str, data: bytes, val: bytes, meta: Mapping[str, Any], out_root
     if problems:
         raise RuntimeError(f"adapter would not load in vLLM 0.34.0: {problems}")
     first = recorder.history[0] if recorder.history else None
-    result = {"variant": variant, "smoke": smoke, "steps": out.global_step, "planned_steps": steps,
+    result = {"variant": variant, "smoke": smoke, "status": status, "stop_reason": None,
+              "steps": out.global_step, "planned_steps": steps,
               "train_loss": out.training_loss, "train_s": round(train_s),
               "s_per_step": round(train_s / max(out.global_step, 1), 1), "metrics": out.metrics,
               "alarms": alarms, "val": val_log, "steps_log": recorder.history,
@@ -1034,14 +1092,21 @@ SAVED_FILES = ("adapter_config.json", "adapter_model.safetensors", "run_config.j
 
 
 def check_saved(run_dir: str | Path, n_layers: int) -> tuple[dict[str, Any], list[str]]:
-    """A finished GRPO run folder before upload: all files, a full run that reached its budget without an alarm,
-    and the vLLM 0.34.0 LoRA check."""
+    """A GRPO run folder before upload: (run config, problems). A run that stopped (alarm, time limit, short) is
+    refused on its recorded status; a finished one needs all files, the full budget, no alarm and the vLLM 0.34.0
+    LoRA check. The run config is returned whenever it exists, so a refusal can still be recorded."""
     run_dir = Path(run_dir)
-    missing = [f for f in SAVED_FILES if not (run_dir / f).is_file()]
-    if missing:
-        return {}, [f"{run_dir.name}: missing {missing}"]
+    if not (run_dir / "run_config.json").is_file():
+        return {}, [f"{run_dir.name}: no run_config.json (the run crashed or never finished; see modal app logs)"]
     run_cfg = json.loads((run_dir / "run_config.json").read_text(encoding="utf-8"))
     meta, result = run_cfg["meta"], run_cfg["result"]
+    status = result.get("status", "finished")  # records before 2026-12-06 have no status
+    if status != "finished":
+        return run_cfg, [f"{run_dir.name} stopped ({status}) at step {result['steps']} of "
+                         f"{result['planned_steps']}: {result.get('stop_reason')}"]
+    missing = [f for f in SAVED_FILES if not (run_dir / f).is_file()]
+    if missing:
+        return run_cfg, [f"{run_dir.name}: missing {missing}"]
     problems = []
     if meta["smoke"] or result["smoke"]:
         problems.append(f"{run_dir.name} is a smoke run; smoke adapters are never pushed")
@@ -1065,13 +1130,16 @@ def push_saved(run_dir: str | Path, token: str, cache_dir: str | None) -> dict[s
     from toolgate.train.sft import push
 
     run_dir = Path(run_dir)
+    if not (run_dir / "run_config.json").is_file():
+        raise RuntimeError(f"not pushed, nothing to record: {run_dir.name} has no run_config.json (the run crashed "
+                           "or never finished; see modal app logs)")
     pre = json.loads((run_dir / "run_config.json").read_text(encoding="utf-8"))["meta"]
     base_cfg = hf_hub_download(pre["base_model"], "config.json", revision=pre["base_revision"], cache_dir=cache_dir,
                                token=token)
     n_layers = json.loads(Path(base_cfg).read_text(encoding="utf-8"))["num_hidden_layers"]
     run_cfg, problems = check_saved(run_dir, n_layers)
-    if problems:
-        raise RuntimeError(f"not pushed: {problems}")
+    if problems:  # refused: the caller still writes the local record (alarm and time-limit stops are outcomes)
+        return {"push": None, "refused": problems, "run_config": run_cfg}
     meta = run_cfg["meta"]
     record = {"run_name": meta["run_name"], "variant": meta["variant"], "git_sha": meta["git_sha"],
               "adapter_sha256": file_sha256(run_dir / "adapter_model.safetensors"),
@@ -1081,7 +1149,7 @@ def push_saved(run_dir: str | Path, token: str, cache_dir: str | None) -> dict[s
     record["repo_id"] = push(str(run_dir), meta["repo_name"], token)
     record["push_s"] = round(time.monotonic() - start)
     (run_dir / "push.json").write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
-    return {"push": record, "run_config": run_cfg}
+    return {"push": record, "refused": [], "run_config": run_cfg}
 
 
 def main(argv: Sequence[str] | None = None) -> None:

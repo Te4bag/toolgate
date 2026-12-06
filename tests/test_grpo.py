@@ -348,6 +348,75 @@ def test_check_saved_refuses_smoke_alarm_and_short_runs(tok, tmp_path):
         assert G.check_saved(run_dir, 2)[1], change
 
 
+def test_run_status_and_last_logged():
+    assert G.run_status([], None, 100, 100) == "finished"
+    assert G.run_status(["step 30 (training generations): FAIL 0.14"], None, 30, 100) == "alarm"
+    assert G.run_status(["step 30 (val): ALLOW 0.9"], "training ran 9000 s", 30, 100) == "alarm"  # alarm first
+    assert G.run_status([], "training ran 9000 s > limit 8000 s", 70, 100) == "time_limit"
+    assert G.run_status([], None, 60, 100) == "incomplete"
+    history = [{"loss": 0.1, "reward": 0.7, "step": 1}, {"loss": 0.2, "reward": 0.8, "kl": 0.001, "step": 2},
+               {"train_runtime": 10.0, "step": 2}]
+    assert G.last_logged(history) == {"loss": 0.2, "reward": 0.8, "kl": 0.001, "step": 2}
+    assert G.last_logged([]) is None
+
+
+def test_run_folder_problems_refuses_an_existing_run(tmp_path):
+    assert G.run_folder_problems(tmp_path, "m3-abcdef12") == []
+    (tmp_path / "m3-abcdef12").mkdir()  # even an empty folder from a stopped launch
+    problems = G.run_folder_problems(tmp_path, "m3-abcdef12")
+    assert problems and "modal volume rm toolgate-ckpt m3-abcdef12 -r" in problems[0]
+    assert G.run_folder_problems(tmp_path, "m4-abcdef12") == []
+
+
+def _stopped_run(tmp_path, status, reason):
+    meta = {"run_name": "m2-test", "variant": "m2", "smoke": False, "base_model": "b", "base_revision": "r"}
+    result = {"smoke": False, "status": status, "stop_reason": reason, "steps": 30, "planned_steps": 50,
+              "alarms": [reason] if status == "alarm" else [], "last_metrics": {"reward": -0.4, "step": 30}}
+    run_dir = tmp_path / meta["run_name"]
+    run_dir.mkdir()
+    (run_dir / "run_config.json").write_text(json.dumps({"meta": meta, "result": result}), encoding="utf-8")
+    return run_dir, result
+
+
+@pytest.mark.parametrize("status,reason", [("alarm", "step 30 (training generations): FAIL 0.14"),
+                                           ("time_limit", "training ran 9000 s > limit 8000 s")])
+def test_check_saved_refuses_a_stopped_run_but_returns_its_record(tmp_path, status, reason):
+    run_dir, result = _stopped_run(tmp_path, status, reason)  # run_config only: no adapter is kept
+    run_cfg, problems = G.check_saved(run_dir, 2)
+    assert run_cfg["result"] == result
+    assert len(problems) == 1 and status in problems[0] and "step 30 of 50" in problems[0] and reason in problems[0]
+
+
+def test_check_saved_without_run_config(tmp_path):
+    (tmp_path / "m3-test").mkdir()
+    run_cfg, problems = G.check_saved(tmp_path / "m3-test", 2)
+    assert run_cfg == {} and "no run_config.json" in problems[0]
+
+
+def test_push_saved_records_a_refused_run_and_uploads_nothing(tmp_path, monkeypatch):
+    import huggingface_hub
+
+    run_dir, result = _stopped_run(tmp_path, "alarm", "step 30 (training generations): FAIL 0.14")
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"num_hidden_layers": 2}), encoding="utf-8")
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", lambda *a, **k: str(config))
+    monkeypatch.setattr(sft, "push", lambda *a, **k: pytest.fail("a stopped run must not be uploaded"))
+    out = G.push_saved(run_dir, "token", None)
+    assert out["push"] is None and out["refused"] and out["run_config"]["result"] == result
+    assert not (run_dir / "push.json").exists()
+    (run_dir / "run_config.json").unlink()
+    with pytest.raises(RuntimeError, match="no run_config.json"):
+        G.push_saved(run_dir, "token", None)
+
+
+def test_time_limit_raises_its_own_error_with_the_factor():
+    cb = sft.time_limit_callback(-1.0, 1.5)
+    cb.on_train_begin(None, None, None)
+    with pytest.raises(sft.TimeLimitReached, match=r"1\.5x the logged estimate"):
+        cb.on_step_end(None, type("S", (), {"global_step": 7})(), None)
+    assert issubclass(sft.TimeLimitReached, RuntimeError)  # SFT still stops on it as before
+
+
 def _job():
     pytest.importorskip("modal")
     spec = importlib.util.spec_from_file_location("grpo_job", ROOT / "modal_jobs" / "grpo_job.py")

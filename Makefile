@@ -28,8 +28,8 @@ help:
 	@echo "  grpo-estimate  local checks + expected L40S time/cost (VARIANT=m2|m3|m4, SMOKE=1); launches nothing"
 	@echo "  train-grpo-timing  GRPO timing run on Modal L40S: generation benchmark, E check, 2 timed steps"
 	@echo "  train-grpo-smoke  30-step M3 smoke run on Modal L40S (needs a clean git tree)"
-	@echo "  train-grpo  full GRPO runs in parallel on Modal (VARIANTS=m3,m4,m2; needs a clean smoke run)"
-	@echo "  push-grpo   upload a finished GRPO run from the Modal volume (RUN=<run_name>); CPU only"
+	@echo "  train-grpo  full GRPO runs in parallel on Modal (VARIANTS=m3,m4,m2; needs a clean smoke run; DETACH=1)"
+	@echo "  push-grpo   record a GRPO run from the Modal volume, upload it if it finished (RUN=<run_name>); CPU only"
 	@echo "  eval        classifier + end-to-end evaluation          (Day 4/9/10)"
 	@echo "  serve       FastAPI service                             (Day 11)"
 	@echo "  test        run pytest"
@@ -91,8 +91,15 @@ train-grpo-smoke:
 
 VARIANTS ?= m3,m4,m2
 
+comma := ,
+# DETACH=1: one detached Modal app per variant, each returns once its run has started (the laptop may then sleep);
+# record and push each run afterwards with push-grpo RUN=<run_name>.
 train-grpo:
+ifdef DETACH
+	$(foreach v,$(subst $(comma), ,$(VARIANTS)),$(PY) -m modal run --detach $(MODAL_JOBS)/grpo_job.py --variants $(v) --no-wait && ) echo all launched
+else
 	$(PY) -m modal run $(MODAL_JOBS)/grpo_job.py --variants $(VARIANTS)
+endif
 
 push-grpo:
 	$(PY) -m modal run $(MODAL_JOBS)/grpo_job.py --push-only $(RUN)

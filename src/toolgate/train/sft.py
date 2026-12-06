@@ -252,6 +252,10 @@ def build_trainer(model: Any, tokenizer: Any, examples: Sequence[Mapping[str, st
                       processing_class=tokenizer, peft_config=peft_config, callbacks=list(callbacks))
 
 
+class TimeLimitReached(RuntimeError):
+    """Raised by time_limit_callback; GRPO catches it to record the stopped run (train/grpo.py run)."""
+
+
 def time_limit_callback(limit_s: float, factor: float | None = None) -> Any:
     """Raises after the first optimizer step that ends more than `limit_s` seconds into training. `factor` (the
     estimate's limit_factor) only goes into the message."""
@@ -264,7 +268,7 @@ def time_limit_callback(limit_s: float, factor: float | None = None) -> Any:
         def on_step_end(self, args, state, control, **kwargs):
             elapsed = time.monotonic() - self.start
             if elapsed > limit_s:
-                raise RuntimeError(f"training ran {elapsed:.0f} s > limit {limit_s:.0f} s at step "
+                raise TimeLimitReached(f"training ran {elapsed:.0f} s > limit {limit_s:.0f} s at step "
                                    f"{state.global_step}; stopped ({factor}x the logged estimate)")
 
     return TimeLimit()
