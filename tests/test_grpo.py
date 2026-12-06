@@ -309,7 +309,7 @@ def test_estimate_arithmetic():
     assert e["tokens"] == tokens and e["train_s"] == round(tokens / rate)
     assert e["generation_s"] == round((19.4 + 0.7) * 100) and e["val_s"] == 4 * 30
     assert abs(e["total_s"] - (tokens / rate + 20.1 * 100 + 120 + 180)) <= 1
-    assert abs(e["limit_total_s"] - 2 * e["total_s"]) <= 1
+    assert abs(e["limit_total_s"] - 1.5 * e["total_s"]) <= 1   # limit_factor 1.5 (decision 2026-12-06)
     assert e["s_per_step_min"] == e["s_per_step_max"]                    # equal prompts: no spread
     spread = G.estimate([500] * 16 + [3000] * 16 + [1000] * 1568, CFG, "m3", 100)
     assert spread["s_per_step_max"] > spread["s_per_step"] > spread["s_per_step_min"]
