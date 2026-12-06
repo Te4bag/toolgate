@@ -66,7 +66,7 @@ hf_cache = modal.Volume.from_name("toolgate-hf-cache", create_if_missing=True)
 
 
 @app.function(image=image, gpu=GPU, secrets=[hf_secret, wandb_secret], volumes={CKPT: volume, HF_CACHE: hf_cache},
-              timeout=3600)  # replaced per call by the 2x limit (with_options)
+              timeout=3600)  # replaced per call by the limit_factor x limit (with_options)
 def train(variant: str, data: bytes, val: bytes, meta: dict, smoke: bool, adapter_dir: str | None) -> dict:
     start = time.monotonic()
     hf_cache.reload()

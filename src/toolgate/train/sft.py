@@ -252,8 +252,9 @@ def build_trainer(model: Any, tokenizer: Any, examples: Sequence[Mapping[str, st
                       processing_class=tokenizer, peft_config=peft_config, callbacks=list(callbacks))
 
 
-def time_limit_callback(limit_s: float) -> Any:
-    """Raises after the first optimizer step that ends more than `limit_s` seconds into training."""
+def time_limit_callback(limit_s: float, factor: float | None = None) -> Any:
+    """Raises after the first optimizer step that ends more than `limit_s` seconds into training. `factor` (the
+    estimate's limit_factor) only goes into the message."""
     from transformers import TrainerCallback
 
     class TimeLimit(TrainerCallback):
@@ -264,7 +265,7 @@ def time_limit_callback(limit_s: float) -> Any:
             elapsed = time.monotonic() - self.start
             if elapsed > limit_s:
                 raise RuntimeError(f"training ran {elapsed:.0f} s > limit {limit_s:.0f} s at step "
-                                   f"{state.global_step}; stopped (2x the logged estimate)")
+                                   f"{state.global_step}; stopped ({factor}x the logged estimate)")
 
     return TimeLimit()
 
@@ -566,7 +567,7 @@ def run(variant: str, data: bytes, meta: Mapping[str, Any], out_root: str, smoke
         raise RuntimeError(f"W&B run is in {run_.entity}/{run_.project}, wanted {wb['entity']}/{wb['project']}")
     trainer = build_trainer(model, tok, examples, sft_args(t, out_dir, steps, meta["run_name"]),
                             lora_config(t, meta["base_revision"]),
-                            [time_limit_callback(meta["estimate"]["limit_train_s"])])
+                            [time_limit_callback(meta["estimate"]["limit_train_s"], meta["estimate"]["limit_factor"])])
     check_prepared(trainer.train_dataset, examples, tok)
     timings["prepare_s"] = round(time.monotonic() - mark)
     start = time.monotonic()

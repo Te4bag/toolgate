@@ -113,7 +113,7 @@ def check_prompts(examples: Sequence[Mapping[str, str]], tokenizer: Any) -> list
 def estimate(prompt_lengths: Sequence[int], cfg: Mapping[str, Any], variant: str, steps: int) -> dict[str, Any]:
     """Expected L40S seconds and USD: training compute over the real tokens of the first steps' prompts (each sampled
     num_generations times with the expected completion length; option T removes the padding), at the mfu measured
-    in the timing run, plus measured or assumed generation, loop, val checks and overhead; 2x limits. Also the
+    in the timing run, plus measured or assumed generation, loop, val checks and overhead; stop limits at estimate.limit_factor x. Also the
     fastest and slowest step (prompt lengths vary between steps)."""
     e, s, t = cfg["estimate"], cfg["sampling"], cfg["training"]
     p = t["prompts_per_step"]
@@ -852,7 +852,7 @@ def run(variant: str, data: bytes, val: bytes, meta: Mapping[str, Any], out_root
     callbacks = [alarm_callback(recorder, cfg["alarms"], alarms),
                  val_callback(lambda: trainer_box[0].model, tok, val_examples, val_rows, eos_ids, cfg, mode, val_log,
                               alarms),
-                 time_limit_callback(meta["estimate"]["limit_train_s"])]
+                 time_limit_callback(meta["estimate"]["limit_train_s"], meta["estimate"]["limit_factor"])]
     if commit is not None:
         callbacks.append(commit_callback(commit))
     trainer = trainer_class(t["group_microbatches"])(
