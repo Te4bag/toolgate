@@ -7,7 +7,7 @@ export PYTHONUTF8 := 1
 # Modal job scripts (train-sft, train-grpo, guard serving) live here.
 MODAL_JOBS := modal_jobs
 
-.PHONY: help install lock data writer-input rationale-report sft-data sft-estimate train-sft push-sft val-input sft-eval-report signal-input signal-report grpo-data grpo-estimate train-grpo-timing train-grpo-smoke train-grpo push-grpo eval serve test
+.PHONY: help install lock data writer-input rationale-report sft-data sft-estimate train-sft push-sft val-input sft-eval-report signal-input signal-report grpo-data grpo-estimate train-grpo-timing train-grpo-smoke train-grpo push-grpo final-input final-standin final-report eval serve test
 
 help:
 	@echo "Targets:"
@@ -30,6 +30,9 @@ help:
 	@echo "  train-grpo-smoke  30-step M3 smoke run on Modal L40S (needs a clean git tree)"
 	@echo "  train-grpo  full GRPO runs in parallel on Modal (VARIANTS=m3,m4,m2; needs a clean smoke run; DETACH=1)"
 	@echo "  push-grpo   record a GRPO run from the Modal volume, upload it if it finished (RUN=<run_name>); CPU only"
+	@echo "  final-input  Day 8: resolve + check the 5 adapters, write the final manifest (key-only eval file unchanged)"
+	@echo "  final-standin  dry-run input: B1's outputs as every model (OUT=<folder outside data/eval>)"
+	@echo "  final-report  Day 8 report from the unzipped Kaggle outputs (OUTPUTS=<folder>, OUT=, ALLOW_CODE_CHANGE=1)"
 	@echo "  eval        classifier + end-to-end evaluation          (Day 4/9/10)"
 	@echo "  serve       FastAPI service                             (Day 11)"
 	@echo "  test        run pytest"
@@ -110,6 +113,16 @@ endif
 
 push-grpo:
 	$(PY) -m modal run $(MODAL_JOBS)/grpo_job.py --push-only $(RUN)
+
+final-input:
+	$(PY) -m toolgate.eval.final_eval final-input
+
+final-standin:
+	$(PY) -m toolgate.eval.final_report standin --out $(OUT)
+
+# ALLOW_CODE_CHANGE=1 only for logged crash fixes after the Kaggle run (decision 5a); the header then prints the diff.
+final-report:
+	$(PY) -m toolgate.eval.final_report report --outputs $(OUTPUTS) $(if $(OUT),--out $(OUT),) $(if $(ALLOW_CODE_CHANGE),--allow-code-change,)
 
 eval:
 	@echo "eval: not implemented yet (Day 4/9/10)"
