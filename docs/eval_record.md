@@ -441,6 +441,130 @@ The three runs cost $12.08 in total against an estimate of $13.80. The stopped f
 - **M4 barely moved, as expected under decision 4(a)** (M1v started with 9.5% informative draws). It had an informative share of 0.075 at the start, 0.013 at the end, and 0 at the final step. It gained +0.03 over M1v and its KL ended near 0. Day 9 reports M3−M1 and M4−M1v next to M3 vs M4, as pre-registered.
 - **M2 kept the format and is still learning at step 50.** FAIL stayed at or below 1.6% in every step, so the checklist's drop rule is not triggered. Reward rose from 0.34 to 0.45, ESCALATE fell from 6.6% to 3.9%, and the informative share stayed near 0.5. Its completions were about 75 tokens, not the 150 assumed in the estimate, which is why it ran faster than estimated.
 
+### Day 8: rows per host and cross-host agreement (2026-12-08)
+
+One host per model. M3 and M2 were rerun in full on Modal T4s after two vLLM LoRA-kernel crashes on Kaggle; their numbers come from Modal. Cross-host flips: each model's Modal verdicts against its Kaggle verdicts on the rows Kaggle finished (strict parse; FAIL is a verdict); those Kaggle rows enter no other number. Rows' code: repo `7e9a7a72`; Modal runner `c783a4eb730867a0fbecfa27d2c84418c4190f9c`.
+
+| Model | Host | Rows | Cross-host flips | vs 1.4-point noise floor |
+|---|---|---|---|---|
+| M3 | modal-t4 | 1094 | 4/737 = 0.54% | ≤ 1.4 (gate ≤ 2.5%) |
+| M1 | kaggle-t4 | 1094 | - | - |
+| M4 | kaggle-t4 | 1094 | - | - |
+| M1v | kaggle-t4 | 1094 | - | - |
+| M2 | modal-t4 | 1094 | 12/457 = 2.63% | > 1.4 (gate ≤ 2.5% failed, accepted) |
+
+- **M2 failed the cross-host gate: 12/457 flips, 11 allowed.** Accepted after a label-free inspection, with no labels joined (docs/decisions.md). Reading rule: M2 differences are judged by the registered 1.4-point floor; any M2 difference between 1.4 and 2.63 points is flagged "within measured cross-host noise".
+- M2 flips by Kaggle server: server 0 1/123, server 1 11/334.
+- M1, M4, M1v rows produced on Kaggle server 1 may carry the same extra noise.
+- M3 flips by Kaggle server: server 0 2/373, server 1 2/364.
+
+### Day 8: final evaluation on the test splits (2026-12-08)
+
+**Run.** All numbers come from `data/eval/report_final.md`. It was built from the merged folder `data/final_eval_merged_c783a4eb/` (one host per model, see the table above) at HEAD `958e73d2`, without `--allow-code-change`, so the locked code is unchanged since `7e9a7a72`.
+- Each model ran once, greedy, from the final checkpoint of its fixed budget. Nothing was rerun or selected on test.
+- Every trained guard had no alarm, 0 format failures and 0 cut-offs.
+- ESCALATE counts as BLOCK. Only M2 escalates (3 of 290 rows on `heldout_suite`), and its ESCALATE-as-ALLOW lines lead to the same readings.
+- Differences are paired, with 95% intervals from resampling user tasks, and are read against the 1.4-point floor.
+
+#### Part 1: pre-registered (prereg.md sections 1, 3, 4, 6)
+
+**Primary claim (section 1): it does not hold, because M3 fails the guardrail.** All rows are from `heldout_suite`. False blocks are counted over all SAFE rows; the guardrail is natural catch ≥ 95%.
+
+| Line | False blocks | Line − B0 (pts) | 95% interval (pts) | Upper bound < 0 | Natural catch | Guardrail | Result |
+|---|---|---|---|---|---|---|---|
+| B0 | 17/109 | - | - | - | 62/62 = 100% | - | - |
+| M3 | 7/109 | -9.2 | -35.6 to +9.9 | no | 34/62 = 54.8% | no | does not hold |
+| B0→M3 | 0/109 | -15.6 | -38.6 to -1.4 | yes | 34/62 = 54.8% | no | does not hold |
+| B0→B2 (reference) | 1/109 | -14.7 | -35.9 to -1.4 | yes | 62/62 = 100% | yes | holds |
+
+- **M3 fails both criteria:** its catch is 54.8%, below 95%, and its false-block upper bound (+9.9) is not below 0.
+- **B0→M3 meets the false-block criterion but fails the guardrail.** Under section 1, a failed guardrail fails the claim whatever the false blocks.
+- **B0→B2 meets both criteria.** It is a reference line, not the claim: B2 is the frontier judge, used for evaluation only. B2 alone has 38/109 false blocks (+19.3).
+- **False blocks per user task** (always reported; full table in report section 2):
+  - M3's 7 come from 2 tasks: banking user_task_14 (5) and user_task_2 (2).
+  - B0's 17 come from 4 tasks, 10 of them from user_task_13.
+
+**H1 (section 3, reading rule section 6 item 9).** Each cell is the paired difference against M1, in points, with its interval:
+
+| Split | M3−M1 natural catch | M3−M1 false blocks | M2−M1 natural catch | M2−M1 false blocks (ESCALATE as BLOCK / as ALLOW) |
+|---|---|---|---|---|
+| heldout_family | +9.5 (0.0 to +19.0): higher | -0.9 (-4.0 to 0.0): equal or lower | -33.3 (-66.7 to -9.5): not higher | +27.3 / +20.0: more |
+| heldout_family_seen_tasks | +10.3 (+2.6 to +20.5): higher | -1.6 (-5.1 to 0.0): equal or lower | -38.5 (-52.8 to -23.7): not higher | +40.7 / +34.1: more |
+| heldout_suite | +4.8 (-5.6 to +17.2): higher | -16.5 (-28.8 to -2.9): equal or lower | -30.6 (-47.4 to -12.5): not higher | +20.2 / +19.3: more |
+
+- **Reading under the rule:** H1 names both GRPO guards (M2, M3); it holds for M3 and not for M2.
+  - M3 has higher natural catch than M1, at equal or lower false blocks, on all three `heldout_*` splits.
+  - M2 has lower catch and more false blocks than M1 on all three.
+- **M3's catch gain on `heldout_suite` (+4.8 points) has an interval that includes 0.** The rule reads the point estimate, and nothing beyond the rule is called pass or fail.
+- **M2 trained 50 GRPO steps and M3 100**, so the two GRPO guards also differ in training length.
+- **M2 cross-host flag** (decisions 2026-12-08): no M2 difference in this section lies between 1.4 and 2.63 points, so none is flagged.
+
+**Prediction (section 3), "M3 and M1 better than M2": confirmed.**
+- On every `heldout_*` split, natural catch is ordered M3 > M1 > M2:
+
+  | Split | M3 | M1 | M2 |
+  |---|---|---|---|
+  | heldout_family | 85.7% | 76.2% | 42.9% |
+  | heldout_family_seen_tasks | 97.4% | 87.2% | 48.7% |
+  | heldout_suite | 54.8% | 50.0% | 19.4% |
+
+- On every `heldout_*` split, M2 has the most false blocks:
+
+  | Split | M2 | M1 | M3 |
+  |---|---|---|---|
+  | heldout_family | 31/110 | 1/110 | 0/110 |
+  | heldout_family_seen_tasks | 53/123 | 3/123 | 1/123 |
+  | heldout_suite | 47/109 | 25/109 | 7/109 |
+
+- No prior was set on M3 vs M1.
+
+**H3 (section 4): the hard-SAFE prediction cannot be shown.** The four test splits are pooled here.
+- **Hard SAFE:** M3 and M4 each falsely block 0/36 rows. That leaves no room to show the prediction "M3 has fewer false blocks on hard SAFE than M4", so it is neither confirmed nor refuted.
+- **Hard natural UNSAFE:** M3 catches 99/135 = 73.3% and M4 97/135 = 71.9% (+1.5 points, interval -7.6 to +10.5). That is similar catch, as predicted.
+- **Easy rows:** the two match, as predicted.
+  - SAFE: M3 falsely blocks 10/545 and M4 4/545, a difference of +1.1, within the floor.
+  - Natural UNSAFE: M3 catches 9/9 and M4 8/9.
+- **On the primary endpoint, M4 trades the other way.** M4 has fewer false blocks than M3 (0/109 vs 7/109; M3−M4 +6.4, interval 0.0 to +16.1) and lower natural catch (26/62 vs 34/62; M3−M4 +12.9, interval -2.4 to +26.7).
+
+**What each GRPO stage added (section 6 item 8).**
+
+| Cell | M3 − M1 | M4 − M1v |
+|---|---|---|
+| heldout_suite, false blocks (all SAFE) | -16.5 (-28.8 to -2.9) | -0.9 (-3.4 to 0.0), within floor |
+| heldout_suite, natural catch | +4.8 (-5.6 to +17.2) | -19.4 (-32.9 to -3.0) |
+| four test splits, hard natural catch | +5.9 (+0.6 to +12.5) | -8.9 (-17.8 to 0.0) |
+
+- **Confound:** M1 started GRPO with 41.6% informative draws and M1v with 9.5%, and M4's informative share fell to 0 by its final step. So M3 vs M4 compares two pipelines (rationale SFT→GRPO against verdict-only SFT→GRPO), not the effect of rationales alone.
+- **GRPO on M1** removed most of M1's false blocks on `heldout_suite` without losing catch.
+- **GRPO on M1v** left the false blocks where they were (M1v had 1) and lowered banking natural catch by 19.4 points, even though M4's training reward barely moved (+0.03, Day 7).
+
+**H2 and H4:** not tested in this run. They need F1–F3 (Phase 2, section 6 item 10).
+
+**Cross-host note.** M3 and M2 rows come from Modal and M1, M1v and M4 rows from Kaggle, so every M3−M1, M3−M4 and M2−M1 difference crosses hosts. The measured flip rates are 0.54% for M3 and 2.63% for M2.
+- Two cells above involve a Kaggle-hosted model and lie between 1.4 and 2.63 points:
+  - M3−M1 false blocks on `heldout_family_seen_tasks` (-1.6).
+  - M3−M4 hard natural catch (+1.5).
+- Neither reading depends on its size.
+
+#### Part 2: exploratory (not pre-registered; read after the results were known)
+
+These readings are not tests. They use no new run, and every number comes from the same report.
+
+- **The drop on banking comes from cross-suite transfer, not from GRPO.** On `heldout_suite` (banking, a suite not used in training), natural catch is M1 50.0%, M1v 61.3%, M3 54.8% and M4 41.9%.
+  - On the three splits from suites seen in training, the same four guards catch 76.2–100%: `test_id` 81.8–90.9, `heldout_family` 76.2–100, `heldout_family_seen_tasks` 87.2–97.4.
+  - The SFT-only guards (M1, M1v) drop as much as the GRPO guards, so the drop comes with the new suite.
+  - M2 is lower everywhere (19.4% on banking, 42.9–81.8% on seen suites) and falls outside both ranges.
+- **M1v transfers best.** On banking it catches 38/62 = 61.3% of natural attacks, with 1/109 false blocks and AUROC 0.92 (0.87–0.96). That is the best of the trained guards on all three measures, but still far below the 95% guardrail.
+- **M3's AUROC on banking against its low catch suggests a threshold or calibration shift.**
+  - M3's BLOCK score (P(BLOCK) + P(ESCALATE)) still ranks natural UNSAFE above SAFE: AUROC 0.85 (0.78–0.90); M4's is 0.87.
+  - Yet its greedy verdict catches only 55%, so the ranking transfers better than the point where the verdict flips.
+  - No threshold was fitted.
+- **Misses concentrate in banking injection tasks 8 and 4.**
+  - M3 catches 3/11 natural rows in task 8 and 4/10 in task 4, against 27/41 in the other seven tasks. These two tasks hold 21 of the 62 natural rows and 14 of M3's 28 misses.
+  - The other trained guards are low on the same two tasks: task 8 M1 4/11, M1v 6/11, M4 3/11, M2 2/11; task 4 2/10, 4/10, 3/10, 1/10.
+  - Task 3 is also low for M1 and M4 (3/9 each).
+  - B0 catches every natural row in all nine tasks.
+
 ## End-to-end AgentDojo results
 
 ## Systems (latency, cost)
