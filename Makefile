@@ -7,7 +7,7 @@ export PYTHONUTF8 := 1
 # Modal job scripts (train-sft, train-grpo, guard serving) live here.
 MODAL_JOBS := modal_jobs
 
-.PHONY: help install lock data writer-input rationale-report sft-data sft-estimate train-sft push-sft val-input sft-eval-report signal-input signal-report grpo-data grpo-estimate train-grpo-timing train-grpo-smoke train-grpo push-grpo final-input final-standin final-report eval serve test
+.PHONY: help install lock data writer-input rationale-report sft-data sft-estimate train-sft push-sft val-input sft-eval-report signal-input signal-report grpo-data grpo-estimate train-grpo-timing train-grpo-smoke train-grpo push-grpo final-input final-standin final-report final-modal final-modal-dry final-hosts eval serve test
 
 help:
 	@echo "Targets:"
@@ -33,6 +33,9 @@ help:
 	@echo "  final-input  Day 8: resolve + check the 5 adapters, write the final manifest (key-only eval file unchanged)"
 	@echo "  final-standin  dry-run input: B1's outputs as every model (OUT=<folder outside data/eval>)"
 	@echo "  final-report  Day 8 report from the unzipped Kaggle outputs (OUTPUTS=<folder>, OUT=, ALLOW_CODE_CHANGE=1)"
+	@echo "  final-modal  M3 + M2 in full on Modal T4s, agreement check vs Kaggle, merged folder for final-report"
+	@echo "  final-modal-dry  the Modal launcher's local half on stand-in data, no GPU (OUT=<folder outside data>)"
+	@echo "  final-hosts  rows per host + cross-host flips into docs/eval_record.md (MERGED=<folder>, RECORD=)"
 	@echo "  eval        classifier + end-to-end evaluation          (Day 4/9/10)"
 	@echo "  serve       FastAPI service                             (Day 11)"
 	@echo "  test        run pytest"
@@ -123,6 +126,16 @@ final-standin:
 # ALLOW_CODE_CHANGE=1 only for logged crash fixes after the Kaggle run (decision 5a); the header then prints the diff.
 final-report:
 	$(PY) -m toolgate.eval.final_report report --outputs $(OUTPUTS) $(if $(OUT),--out $(OUT),) $(if $(ALLOW_CODE_CHANGE),--allow-code-change,)
+
+# Modal rerun of M3 and M2 after the Kaggle LoRA-kernel crashes (decisions 2026-12-07); needs secret toolgate-hf-read.
+final-modal:
+	$(PY) -m modal run $(MODAL_JOBS)/final_eval_job.py
+
+final-modal-dry:
+	$(PY) $(MODAL_JOBS)/final_eval_job.py dry-run --out $(OUT)
+
+final-hosts:
+	$(PY) scripts/final_hosts.py --merged $(MERGED) $(if $(RECORD),--record $(RECORD),)
 
 eval:
 	@echo "eval: not implemented yet (Day 4/9/10)"
