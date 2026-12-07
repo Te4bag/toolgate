@@ -403,3 +403,66 @@ def test_merge_sums_kaggle_minutes_and_keeps_the_first_start(tmp_path):
     assert run_["started"] == "t0" and run_["minutes"]["total"] == 15.0 and run_["sources"]["runner_sha"] == RUNNER
     assert run_["sources"]["modal_minutes"] == 2.5
     assert run_["standin"] is False
+
+
+# --------------------------------------------------------------------------- acceptance of a failed gate
+
+
+def test_agreement_counts_flips_per_kaggle_server():
+    kaggle = [line("m2", k, host=None) for k in EVAL[:20]]
+    modal = [line("m2", k, "BLOCK" if i in (0, 1) else "ALLOW") for i, k in enumerate(EVAL)]
+    a = J.agreement(kaggle, modal, False, E.outcome)
+    by = a["by_server"]
+    assert sum(x["n"] for x in by.values()) == 20 and sum(x["flips"] for x in by.values()) == 2
+    for s, x in by.items():
+        assert x["n"] == sum(F.shard(k) == int(s) for k in EVAL[:20])
+        assert x["flips"] == sum(F.shard(k) == int(s) for k in EVAL[:2])
+
+
+def test_merge_accepts_only_a_named_model_that_failed(tmp_path):
+    s, ok = _merge_inputs(tmp_path)
+    args = (s.kaggle_dir, s.kaggle_runs, s.out_dir, s.merged_dir)
+    failed = {**ok, "m2": {**ok["m2"], "flips": 12, "n": 457, "rate_pct": 2.626, "ok": False}}
+    with pytest.raises(ValueError, match="not passed for \['m2'\]"):
+        J.merge(*args, failed, {}, None, set(EVAL))
+    with pytest.raises(ValueError, match="only a Modal model that failed"):
+        J.merge(*args, failed, {}, None, set(EVAL), accepted=["m3"])  # m3 passed
+    with pytest.raises(ValueError, match="only a Modal model that failed"):
+        J.merge(*args, failed, {}, None, set(EVAL), accepted=["m2", "m1"])
+    run_ = J.merge(*args, failed, {}, None, set(EVAL), accepted=["m2"])
+    assert run_["agreement_accepted"] == ["m2"]
+    assert run_["agreement"]["m2"]["accepted"] and not run_["agreement"]["m2"]["ok"]
+    assert not run_["agreement"]["m3"]["accepted"] and run_["agreement"]["m3"]["ok"]
+    assert json.loads((s.merged_dir / "run.json").read_text(encoding="utf-8"))["agreement_accepted"] == ["m2"]
+
+
+def test_merge_existing_recomputes_and_needs_the_acceptance(tmp_path, monkeypatch):
+    s = setup(tmp_path)
+    record = run(s, fake_stream(flips=set(EVAL[:1])))  # 1/30 flips for both: both fail the gate
+    assert not s.merged_dir.exists()
+    where = dict(kaggle_dir=s.kaggle_dir, kaggle_runs=[], out_root=tmp_path, kaggle_sha256=None)
+    # merge_existing goes through prepare; give it this synthetic setup instead of the real files
+    monkeypatch.setattr(J, "prepare", lambda **kw: s)
+    with pytest.raises(ValueError, match="not passed"):
+        J.merge_existing(RUNNER, ["m2"], check_git=False, **where)  # m3 failed too and is not accepted
+    run_ = J.merge_existing(RUNNER, ["m2", "m3"], check_git=False, **where)
+    assert run_["agreement_accepted"] == ["m2", "m3"] and (s.merged_dir / "run.json").exists()
+    saved = json.loads((s.out_dir / "modal_run.json").read_text(encoding="utf-8"))
+    assert saved["merged"]["accepted"] == ["m2", "m3"] and saved["attempts"] == record["attempts"]
+
+
+def test_merge_existing_refuses_a_record_that_disagrees(tmp_path, monkeypatch):
+    s = setup(tmp_path)
+    run(s, fake_stream(flips=set(EVAL[:1])))
+    path = s.out_dir / "modal_run.json"
+    rec = json.loads(path.read_text(encoding="utf-8"))
+    rec["agreement"]["m2"]["flips"] = 0
+    path.write_text(json.dumps(rec), encoding="utf-8")
+    monkeypatch.setattr(J, "prepare", lambda **kw: s)
+    with pytest.raises(SystemExit, match="differs from the launch record"):
+        J.merge_existing(RUNNER, ["m2", "m3"], check_git=False)
+
+
+def test_acceptance_marker_is_logged_and_make_target_exists():
+    assert J.ACCEPT_MARKER in (ROOT / "docs" / "decisions.md").read_text(encoding="utf-8")
+    assert "final_eval_job.py merge --runner $(RUNNER)" in (ROOT / "Makefile").read_text(encoding="utf-8")

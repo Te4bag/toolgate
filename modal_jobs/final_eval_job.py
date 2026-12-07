@@ -75,6 +75,7 @@ CONTAINER_TIMEOUT_S = 3 * 3600
 WALL_LIMIT_S = 4 * 3600
 FLIP_GATE_PER_MILLE = 25  # <= 2.5% flips
 DECISION_MARKER = "M3/M2 final numbers come from the Modal run regardless of outcome"
+ACCEPT_MARKER = "accepted with no labels joined"  # the decision line an --accept-agreement merge needs
 SECRET_KEY = "HF_READ_TOKEN"
 ADAPTER_FILES = ["adapter_config.json", "adapter_model.safetensors", "run_config.json", "push.json", "README.md"]
 
@@ -155,10 +156,13 @@ def agreement(kaggle: Sequence[Mapping[str, Any]], modal_lines: Sequence[Mapping
         if d["key"] not in mod:
             raise ValueError(f"the Modal run lacks Kaggle key {d['key'][:12]}")
         pairs.append((d["key"], outcome(d["raw_text"], verdict_only), mod[d["key"]]))
+    server = {d["key"]: d["server"] for d in kaggle}
     flipped = [k for k, a, b in pairs if a != b]
     return {"n": len(pairs), "flips": len(flipped), "rate_pct": round(100 * len(flipped) / len(pairs), 3) if pairs else None,
             "gate_pct": FLIP_GATE_PER_MILLE / 10, "ok": agreement_ok(len(flipped), len(pairs)),
             "kaggle_to_modal": {f"{a}->{b}": n for (a, b), n in sorted(Counter((a, b) for _, a, b in pairs).items())},
+            "by_server": {str(s): {"n": sum(server[k] == s for k, _, _ in pairs),
+                                   "flips": sum(server[k] == s for k in flipped)} for s in sorted(set(server.values()))},
             "flipped_keys": flipped}
 
 
@@ -180,12 +184,18 @@ def write_jsonl(path: Path, lines: Iterable[Mapping[str, Any]]) -> None:
 
 def merge(kaggle_dir: Path, kaggle_runs: Sequence[Mapping[str, Any]], modal_dir: Path, out_dir: Path,
           agreements: Mapping[str, Mapping[str, Any]], modal_record: Mapping[str, Any],
-          kaggle_sha256: Mapping[str, str] | None, eval_keys: set[str]) -> dict[str, Any]:
+          kaggle_sha256: Mapping[str, str] | None, eval_keys: set[str], accepted: Sequence[str] = ()) -> dict[str, Any]:
     """The report's input folder: M1, M1v, M4 from Kaggle, M3, M2 from Modal, and a run.json that carries the hosts and
-    the agreement. Refuses a failed agreement gate, a changed Kaggle file, a model on two hosts or broken key sets."""
+    the agreement. Refuses a failed agreement gate unless that model is in `accepted` (--accept-agreement, a logged
+    user decision), an acceptance of a model that passed or is not a Modal model, a changed Kaggle file, a model on
+    two hosts or broken key sets."""
     from toolgate.eval import final_eval as F
 
-    failed = [v for v in MODAL_VARIANTS if not agreements.get(v, {}).get("ok")]
+    unknown = [v for v in accepted if v not in MODAL_VARIANTS]
+    passed = [v for v in accepted if v in MODAL_VARIANTS and agreements.get(v, {}).get("ok")]
+    if unknown or passed:
+        raise ValueError(f"--accept-agreement names {unknown + passed}: only a Modal model that failed the gate")
+    failed = [v for v in MODAL_VARIANTS if not agreements.get(v, {}).get("ok") and v not in accepted]
     if failed:
         raise ValueError(f"cross-host agreement gate not passed for {failed}: no merge, no report")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -208,8 +218,10 @@ def merge(kaggle_dir: Path, kaggle_runs: Sequence[Mapping[str, Any]], modal_dir:
            "started": first.get("started"), "standin": any(r.get("standin") for r in kaggle_runs),
            # the locked report header labels this "Kaggle run": Kaggle sessions only; Modal minutes in sources
            "minutes": {"total": sum(r.get("minutes", {}).get("total", 0.0) for r in kaggle_runs)},
-           "hosts": hosts, "agreement": {v: {k: a[k] for k in ("n", "flips", "rate_pct", "gate_pct", "ok")}
+           "hosts": hosts, "agreement": {v: {**{k: a[k] for k in ("n", "flips", "rate_pct", "gate_pct", "ok")},
+                                             "by_server": a.get("by_server"), "accepted": v in accepted}
                                          for v, a in agreements.items()},
+           "agreement_accepted": sorted(accepted),
            "sources": {"kaggle": str(kaggle_dir), "modal": str(modal_dir), "runner_sha": modal_record.get("runner_sha"),
                        "modal_minutes": modal_record.get("minutes", 0.0)}}
     for v, ls in lines.items():
@@ -739,14 +751,18 @@ def _git(*args: str) -> str:
 
 
 def prepare(kaggle_dir: Path = KAGGLE_DIR, kaggle_runs: Sequence[Path] = KAGGLE_RUNS, out_root: Path = Path("data"),
-            kaggle_sha256: Mapping[str, str] | None = KAGGLE_SHA256, runner_sha: str | None = None) -> Setup:
+            kaggle_sha256: Mapping[str, str] | None = KAGGLE_SHA256, runner_sha: str | None = None,
+            check_git: bool | None = None) -> Setup:
     """Launch refusals (real run: runner_sha None): a dirty tree, any src file that differs from the Kaggle commit,
-    no logged decision, a changed manifest, eval file or Kaggle file."""
+    no logged decision, a changed manifest, eval file or Kaggle file. With runner_sha given (merge of an earlier
+    launch, or the dry run) the git checks run only if check_git."""
     from toolgate.eval import final_eval as F
     from toolgate.eval import sft_eval as E
 
     runs = [json.loads(p.read_text(encoding="utf-8")) for p in kaggle_runs]
-    if runner_sha is None:
+    if check_git is None:
+        check_git = runner_sha is None
+    if check_git:
         if _git("status", "--porcelain").strip():
             raise SystemExit("git tree is not clean: commit first, so runner_sha names the code that ran")
         problems = src_problems(_git("diff", "--name-only", KAGGLE_REPO_SHA, "HEAD", "--", "src").split())
@@ -756,6 +772,7 @@ def prepare(kaggle_dir: Path = KAGGLE_DIR, kaggle_runs: Sequence[Path] = KAGGLE_
             raise SystemExit("docs/decisions.md lacks the pre-launch decision line")
         if any(r["repo_sha"] != KAGGLE_REPO_SHA for r in runs):
             raise SystemExit("a Kaggle run.json names another commit")
+    if runner_sha is None:
         runner_sha = _git("rev-parse", "HEAD").strip()
     if file_sha256(MANIFEST_PATH) != MANIFEST_SHA256:
         raise SystemExit("the final manifest changed")
@@ -867,12 +884,68 @@ def dry_run(out: str) -> None:
     print("agreement:", {v: (a["flips"], a["n"], a["ok"]) for v, a in record["agreement"].items()})
 
 
+# --------------------------------------------------------------------------- merge of a finished launch (no GPU, no Modal)
+
+
+def merge_existing(runner_sha: str, accepted: Sequence[str] = (), check_git: bool = True, **where: Any) -> dict:
+    """Merges a finished Modal launch: its rows restored and checked as on a relaunch, the agreement recomputed and
+    compared with the launch record, then `merge` with the accepted models (each needs ACCEPT_MARKER in
+    docs/decisions.md). Writes the merged folder and adds `merged` to modal_run.json. Needs a clean tree: the merge
+    records the commit that made it."""
+    from toolgate.eval import final_eval as F
+    from toolgate.eval import sft_eval as E
+
+    merge_sha = None
+    if check_git:
+        if accepted and ACCEPT_MARKER not in Path("docs/decisions.md").read_text(encoding="utf-8"):
+            raise SystemExit(f"docs/decisions.md lacks the acceptance line ('{ACCEPT_MARKER}')")
+        merge_sha = _git("rev-parse", "HEAD").strip()
+    setup = prepare(runner_sha=runner_sha, check_git=check_git, **where)
+    path = setup.out_dir / "modal_run.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if record.get("runner_sha") != runner_sha:
+        raise SystemExit(f"{path} belongs to runner {record.get('runner_sha')}")
+    c = Collector(setup)
+    if c.stopped:
+        raise SystemExit(f"a model was stopped: {c.stopped}")
+    missing = {v: len(setup.eval_keys - set(c.done[v])) for v in MODAL_VARIANTS}
+    if any(missing.values()):
+        raise SystemExit(f"the launch is not complete: {missing} keys missing")
+    agreements = {}
+    for v in MODAL_VARIANTS:
+        kaggle = read_jsonl(setup.kaggle_dir / F.output_name(v))
+        agreements[v] = agreement(kaggle, list(c.done[v].values()), F.VERDICT_ONLY[v], E.outcome)
+        stored = (record.get("agreement") or {}).get(v, {})
+        if (stored.get("n"), stored.get("flips")) != (agreements[v]["n"], agreements[v]["flips"]):
+            raise SystemExit(f"{v}: agreement {agreements[v]['flips']}/{agreements[v]['n']} differs from the launch "
+                             f"record {stored.get('flips')}/{stored.get('n')}")
+    run = merge(setup.kaggle_dir, setup.kaggle_runs, setup.out_dir, setup.merged_dir, agreements, record,
+                setup.kaggle_sha256, setup.eval_keys, accepted)
+    record["agreement"] = agreements
+    record["merged"] = {"dir": str(setup.merged_dir), "hosts": run["hosts"], "accepted": sorted(accepted),
+                        "merge_sha": merge_sha}
+    path.write_text(json.dumps(record, indent=1, default=str) + "\n", encoding="utf-8")
+    for v, a in agreements.items():
+        print(f"{v}: {a['flips']}/{a['n']} flips = {a['rate_pct']:.2f}% -> "
+              f"{'PASS' if a['ok'] else 'FAIL, accepted' if v in accepted else 'FAIL'}; by Kaggle server {a['by_server']}")
+    print(f"merged -> {setup.merged_dir} | hosts {run['hosts']}")
+    print(f"next: mingw32-make final-report OUTPUTS={setup.merged_dir.as_posix()}")
+    print(f"      mingw32-make final-hosts MERGED={setup.merged_dir.as_posix()}")
+    return run
+
+
 if __name__ == "__main__":
     import argparse
 
-    ap = argparse.ArgumentParser(description="dry run of the Modal final-eval launcher (no GPU)")
+    ap = argparse.ArgumentParser(description="the Modal final-eval launcher's local commands (no GPU)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     dr = sub.add_parser("dry-run")
     dr.add_argument("--out", required=True)
+    mg = sub.add_parser("merge", help="merge a finished launch (data/modal_final_eval_<runner>)")
+    mg.add_argument("--runner", required=True, help="the launch's full runner_sha")
+    mg.add_argument("--accept-agreement", default="", help="comma list of Modal models whose failed gate is accepted")
     args = ap.parse_args()
-    dry_run(args.out)
+    if args.cmd == "dry-run":
+        dry_run(args.out)
+    else:
+        merge_existing(args.runner, [v for v in args.accept_agreement.split(",") if v])

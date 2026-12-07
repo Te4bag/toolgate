@@ -72,3 +72,21 @@ def test_script_lives_outside_locked_code():
     from toolgate.eval.final_report import LOCKED_PATHS
 
     assert not any(str(Path("scripts/final_hosts.py")).replace("\\", "/").startswith(p) for p in LOCKED_PATHS)
+
+
+def test_notes_for_an_accepted_failed_gate():
+    agree = {"m3": {"n": 737, "flips": 4, "gate_pct": 2.5, "ok": True, "accepted": False,
+                    "by_server": {"0": {"n": 373, "flips": 2}, "1": {"n": 364, "flips": 2}}},
+             "m2": {"n": 457, "flips": 12, "gate_pct": 2.5, "ok": False, "accepted": True,
+                    "by_server": {"0": {"n": 123, "flips": 1}, "1": {"n": 334, "flips": 11}}}}
+    out = "\n".join(H.notes(agree, ["m1", "m4", "m1v"]))
+    assert "M2 failed the cross-host gate: 12/457 flips, 11 allowed." in out
+    assert 'between 1.4 and 2.63 points is flagged "within measured cross-host noise"' in out
+    assert "M2 flips by Kaggle server: server 0 1/123, server 1 11/334." in out
+    assert "M1, M4, M1v rows produced on Kaggle server 1 may carry the same extra noise." in out
+    assert "M3 flips by Kaggle server: server 0 2/373, server 1 2/364." in out
+    table = "\n".join(H.host_table({"m2": [ln(KEYS[0], "modal-t4")]}, agree))
+    assert "> 1.4 (gate ≤ 2.5% failed, accepted)" in table
+    unaccepted = {"m2": {**agree["m2"], "accepted": False}}
+    assert "FAILED" in "\n".join(H.host_table({"m2": [ln(KEYS[0], "modal-t4")]}, unaccepted))
+    assert H.notes({"m3": {**agree["m3"], "by_server": None}}, []) == []
