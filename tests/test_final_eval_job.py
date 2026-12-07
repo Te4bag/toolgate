@@ -250,29 +250,88 @@ def test_a_container_that_keeps_crashing_stops_after_three_restarts_and_nothing_
     assert record["agreement"] == {} and not s.merged_dir.exists()
 
 
-def test_fatal_message_stops_everything(tmp_path):
+def test_integrity_failure_stops_every_container(tmp_path):
     s = setup(tmp_path)
-    stream = fake_stream(extra={("m2", 1): [{"type": "fatal", "problem": "HF token is not read-only"}]})
-    with pytest.raises(SystemExit, match="HF token is not read-only"):
+    stream = fake_stream(extra={("m2", 1): [{"type": "integrity", "problem": "HF token is not read-only"}]})
+    with pytest.raises(SystemExit, match="integrity: HF token is not read-only"):
         run(s, stream)
     assert json.loads((s.out_dir / "modal_run.json").read_text(encoding="utf-8"))["status"]["stopped"]
     assert not s.merged_dir.exists()
 
 
-def test_gate_key_error_fails_the_gate_and_stops(tmp_path):
+def test_abort_restarts_only_its_own_container(tmp_path):
+    s = setup(tmp_path)
+    calls = []
+
+    async def once(v, s_, keys):  # the first container of m2 s0 aborts (and, like a real one, returns at once)
+        if (v, s_) == ("m2", 0) and not any(c[:2] == (v, s_) for c in calls):
+            calls.append((v, s_, list(keys)))
+            yield {"type": "abort", "problem": "LoRA check failed"}
+            return
+        async for m in fake_stream(calls=calls)(v, s_, keys):
+            yield m
+
+    record = run(s, once)
+    assert [c[:2] for c in calls].count(("m2", 0)) == 2
+    assert all([c[:2] for c in calls].count(k) == 1 for k in (("m3", 0), ("m3", 1), ("m2", 1)))
+    assert ("m2", 0, 0, "aborted: LoRA check failed") in [(a["variant"], a["server"], a["attempt"], a["status"])
+                                                          for a in record["attempts"]]
+    assert record["rows"] == {"m3": 48, "m2": 48} and (s.merged_dir / "run.json").exists()
+
+
+def test_gate_key_error_is_retried_not_a_gate_failure(tmp_path):
     s = setup(tmp_path)
     gate0 = next(k for k in s.gate if F.shard(k) == 0)
+    seen = set()
 
     async def stream(v, s_, keys):
         for k in keys:
-            if (v, k) == ("m3", gate0):
+            if (v, k) == ("m3", gate0) and k not in seen:
+                seen.add(k)
                 yield {"type": "error", "key": k, "error": "HTTPError 500"}
             else:
                 yield {"type": "line", "line": line(v, k)}
-        yield {"type": "end", "status": "done", "errors": 1, "log_tail": "", "minutes": 0.0}
+        yield {"type": "end", "status": "done", "errors": 0, "log_tail": "", "minutes": 0.0}
 
-    with pytest.raises(SystemExit, match="fp16 gate failed for m3"):
-        run(s, stream)
+    record = run(s, stream)
+    assert record["gate"]["m3"]["problems"] == [] and record["errors"]["m3"] == [(gate0[:12], "HTTPError 500")]
+    assert record["rows"]["m3"] == 48 and (s.merged_dir / "run.json").exists()
+
+
+def test_failed_gate_stops_that_model_only_and_nothing_merges(tmp_path):
+    s = setup(tmp_path)
+    calls = []
+    bad = set(s.gate[:3])  # 3 format failures > 2 allowed
+
+    async def stream(v, s_, keys):
+        calls.append((v, s_, list(keys)))
+        for k in keys:
+            d = line(v, k)
+            if v == "m3" and k in bad:
+                d["raw_text"] = "no verdict"
+                d["score"] = None
+            yield {"type": "line", "line": d}
+            await asyncio.sleep(0)
+        yield {"type": "end", "status": "done", "errors": 0, "log_tail": "", "minutes": 0.0}
+
+    record = run(s, stream)
+    assert record["stopped_models"]["m3"].startswith("fp16 gate failed")
+    assert record["status"]["m3 s0"].startswith("stopped") and record["status"]["m3 s1"].startswith("stopped")
+    assert record["status"]["m2 s0"] == record["status"]["m2 s1"] == "done" and record["rows"]["m2"] == 48
+    assert record["rows"]["m3"] < 48 and not s.merged_dir.exists() and record["agreement"] == {}
+
+
+def test_vllm_env_has_no_token_and_one_gpu():
+    env = J.vllm_env({"PATH": "/bin", J.SECRET_KEY: "hf_x", "HF_TOKEN": "hf_y", "CUDA_VISIBLE_DEVICES": "3"})
+    assert env == {"PATH": "/bin", "CUDA_VISIBLE_DEVICES": "0"}
+
+
+def test_container_keeps_the_secret_and_containers_are_single_use():
+    import inspect
+
+    src = inspect.getsource(J._shard_rows)
+    assert "environ.pop" not in src and "vllm_env(os.environ)" in src
+    assert "single_use_containers=True" in (ROOT / "modal_jobs" / "final_eval_job.py").read_text(encoding="utf-8")
 
 
 def test_a_key_returned_twice_stops(tmp_path):

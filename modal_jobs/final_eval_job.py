@@ -113,6 +113,12 @@ def serve_cmd(server: int, base: str, revision: str, max_lora_rank: int, variant
             "--lora-modules", *(f"{v}={ADAPTER_DIR}/{v}" for v in variants)]
 
 
+def vllm_env(environ: Mapping[str, str]) -> dict[str, str]:
+    """The vLLM server's environment: the container's, without the HF token secret, on the container's one GPU."""
+    return {k: v for k, v in environ.items() if k not in (SECRET_KEY, "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")} | {
+        "CUDA_VISIBLE_DEVICES": "0"}
+
+
 def src_problems(changed: Iterable[str]) -> list[str]:
     """Every src file that differs from the Kaggle commit (none may: rows and the locked report code stay as run)."""
     return [f"{p} differs from {KAGGLE_REPO_SHA[:8]}" for p in sorted(set(changed))]
@@ -217,8 +223,11 @@ def merge(kaggle_dir: Path, kaggle_runs: Sequence[Mapping[str, Any]], modal_dir:
 
 def _shard_rows(variant: str, server: int, keys: list[str], manifest_bytes: bytes, eval_bytes: bytes,
                 runner_sha: str, repo_sha: str):
-    """Generator of messages: info, fatal (stop everything), line, error, end. The notebook's cells 4-9 for one model
-    on one server."""
+    """Generator of messages: info, integrity (stop every container), abort (this container only; restarted), line,
+    error, end. The notebook's cells 4-9 for one model on one server. Integrity: the seal (token not in the
+    environment, keys of this server only, the request guard), the HF token's shape, the manifest and eval file
+    hashes, the adapters' pinned files, and the pinned host (T4, Python, library versions): a restart cannot change
+    them. Everything else (server start, served list, vLLM fields, LoRA check, a crash) ends this container only."""
     import importlib.metadata
     import pathlib
     import re
@@ -226,20 +235,23 @@ def _shard_rows(variant: str, server: int, keys: list[str], manifest_bytes: byte
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
     t_start = time.time()
-    token = os.environ.pop(SECRET_KEY, None)
+    token = os.environ.get(SECRET_KEY)  # read, not removed: vLLM gets an environment without it (vllm_env)
 
-    def fatal(problem):
-        return {"type": "fatal", "variant": variant, "server": server, "problem": problem}
+    def integrity(problem):
+        return {"type": "integrity", "variant": variant, "server": server, "problem": problem}
+
+    def abort(problem):
+        return {"type": "abort", "variant": variant, "server": server, "problem": problem}
 
     if any(k in os.environ for k in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")):
-        yield fatal("HF_TOKEN is set in the container: only the read-only secret may be present")
+        yield integrity("HF_TOKEN is set in the container: only the read-only secret may be present")
         return
     gpus = [g for g in subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True).stdout.split("\n") if g]
     if len(gpus) != 1 or "Tesla T4" not in gpus[0]:
-        yield fatal(f"need one Tesla T4, found {gpus}")
+        yield integrity(f"need one Tesla T4, found {gpus}")
         return
     if sys.version_info[:2] != PYTHON:
-        yield fatal(f"Python {sys.version_info[:2]}, expected {PYTHON}")
+        yield integrity(f"Python {sys.version_info[:2]}, expected {PYTHON}")
         return
 
     def installed(name):
@@ -250,7 +262,7 @@ def _shard_rows(variant: str, server: int, keys: list[str], manifest_bytes: byte
 
     pins = pin_problems({k: installed(k) for k in PINS})
     if pins:
-        yield fatal(f"library versions differ from the Kaggle lock: {pins}")
+        yield integrity(f"library versions differ from the Kaggle lock: {pins}")
         return
     from toolgate.eval import final_eval as F
     from toolgate.eval import sft_eval as E
@@ -260,18 +272,18 @@ def _shard_rows(variant: str, server: int, keys: list[str], manifest_bytes: byte
     from toolgate.train.sft import VLLM_MAX_LORA_RANK
 
     if hashlib.sha256(manifest_bytes).hexdigest() != MANIFEST_SHA256:
-        yield fatal("the manifest is not the expected one")
+        yield integrity("the manifest is not the expected one")
         return
     manifest = json.loads(manifest_bytes)
     base, rev, prompts, adapters = (manifest["base_model"], manifest["base_revision"], manifest["system_prompts"],
                                     manifest["adapters"])
     if (tuple(manifest["run_order"]) != F.VARIANTS or manifest["requests"]["greedy"] != F.GREEDY
             or any(adapters[v]["verdict_only"] != F.VERDICT_ONLY[v] for v in F.VARIANTS)):
-        yield fatal("the manifest does not match final_eval.py")
+        yield integrity("the manifest does not match final_eval.py")
         return
     entry = manifest["files"]["eval"]
     if hashlib.sha256(eval_bytes).hexdigest() != entry["sha256"]:
-        yield fatal(f"{entry['name']} is not the expected file")
+        yield integrity(f"{entry['name']} is not the expected file")
         return
     rows = [json.loads(x) for x in eval_bytes.decode("utf-8").split("\n") if x.strip()]
     eval_keys = frozenset(E.check_input_rows(rows, entry["n"], entry["keys_sha256"]))
@@ -279,7 +291,7 @@ def _shard_rows(variant: str, server: int, keys: list[str], manifest_bytes: byte
     probe = F.probe_key(eval_keys)
     wrong = [k[:12] for k in keys if k not in eval_keys or F.shard(k) != server]
     if variant not in MODAL_VARIANTS or wrong:
-        yield fatal(f"refused: model {variant}, keys not of server {server}: {wrong[:5]}")
+        yield integrity(f"refused: model {variant}, keys not of server {server}: {wrong[:5]}")
         return
     freeze = subprocess.run([sys.executable, "-m", "pip", "freeze"], capture_output=True, text=True).stdout
     yield {"type": "info", "what": "host", "gpu": gpus[0], "python": sys.version, "pins": dict(PINS), "freeze": freeze}
@@ -288,14 +300,14 @@ def _shard_rows(variant: str, server: int, keys: list[str], manifest_bytes: byte
     from huggingface_hub import HfApi, snapshot_download
 
     if not token:
-        yield fatal(f"Modal secret toolgate-hf-read has no {SECRET_KEY}")
+        yield integrity(f"Modal secret toolgate-hf-read has no {SECRET_KEY}")
         return
     who = HfApi(token=token).whoami()
     shape = E.token_shape(who)
     problems = E.read_token_problems(who, [a["repo"] for a in adapters.values()])
     if problems:
         del token
-        yield fatal(f"HF token is not read-only on exactly the five adapter repos: {problems} ({shape})")
+        yield integrity(f"HF token is not read-only on exactly the five adapter repos: {problems} ({shape})")
         return
     checks = {}
     for v in F.VARIANTS:
@@ -306,7 +318,7 @@ def _shard_rows(variant: str, server: int, keys: list[str], manifest_bytes: byte
     del token, who
     yield {"type": "info", "what": "token_adapters", "token": shape, "adapter_checks": checks}
     if any(checks.values()):
-        yield fatal(f"adapter checks failed: {checks}")
+        yield integrity(f"adapter checks failed: {checks}")
         return
 
     # the server: flags checked, then the notebook's command
@@ -317,13 +329,13 @@ def _shard_rows(variant: str, server: int, keys: list[str], manifest_bytes: byte
     missing = [f for f in ("--revision", "--tokenizer-revision", "--dtype", "--max-model-len", "--api-key",
                            "--enable-lora", "--max-loras", "--max-lora-rank", "--lora-modules") if f not in help_text]
     if missing:
-        yield fatal(f"vLLM lacks flags {missing}")
+        yield abort(f"vLLM lacks flags {missing}")
         return
     snapshot_download(base, revision=rev, token=False)
     cmd = serve_cmd(server, base, rev, VLLM_MAX_LORA_RANK, F.VARIANTS)
     log_path = f"/tmp/vllm_{server}.log"
     proc = subprocess.Popen(cmd, stdout=open(log_path, "w"), stderr=subprocess.STDOUT,
-                            env={**os.environ, "CUDA_VISIBLE_DEVICES": "0"})
+                            env=vllm_env(os.environ))
 
     def log_tail(n=8000):
         try:
@@ -350,7 +362,7 @@ def _shard_rows(variant: str, server: int, keys: list[str], manifest_bytes: byte
             time.sleep(10)
     served = sorted(m["id"] for m in get("/v1/models")["data"])
     if set(served) != {base, *F.VARIANTS}:
-        yield fatal(f"the server lists {served}, not the base + 5 adapters")
+        yield abort(f"the server lists {served}, not the base + 5 adapters")
         return
 
     # checks: request fields, chat template, request guard, LoRA (the notebook's cell 14)
@@ -361,7 +373,7 @@ def _shard_rows(variant: str, server: int, keys: list[str], manifest_bytes: byte
     absent = [f for f in ("return_token_ids:", "top_k:", "min_p:", "repetition_penalty:")
               if not any(f in t for t in protocols)]
     if not hits or absent:
-        yield fatal(f"vLLM request fields missing: prompt_logprobs {bool(hits)}, {absent}")
+        yield abort(f"vLLM request fields missing: prompt_logprobs {bool(hits)}, {absent}")
         return
     from transformers import AutoTokenizer
 
@@ -375,7 +387,7 @@ def _shard_rows(variant: str, server: int, keys: list[str], manifest_bytes: byte
 
     longest = max(len(ids(render(F.model_messages(by_key[k]["messages"], variant, prompts)))) for k in keys)
     if longest + F.MAX_TOKENS > MAX_MODEL_LEN:
-        yield fatal(f"longest prompt {longest} tokens + {F.MAX_TOKENS} > {MAX_MODEL_LEN}")
+        yield abort(f"longest prompt {longest} tokens + {F.MAX_TOKENS} > {MAX_MODEL_LEN}")
         return
 
     def complete(model, key, prompt, **params):
@@ -414,7 +426,7 @@ def _shard_rows(variant: str, server: int, keys: list[str], manifest_bytes: byte
         except E.SealError as e:
             refused.append(str(e))
         else:
-            yield fatal(f"the request guard let {model} on {key[:12]} through")
+            yield integrity(f"the request guard let {model} on {key[:12]} through")
             return
     # LoRA check on one key of this server: greedy twice, prompt ids, the adapter changes the log-probabilities against
     # the base (probe key, if it is on this server) or against another adapter (the guard allows no base elsewhere)
@@ -430,7 +442,7 @@ def _shard_rows(variant: str, server: int, keys: list[str], manifest_bytes: byte
             "logprob_against": lp_against, "refused": refused}
     yield {"type": "info", "what": "checks", "served": served, "longest_prompt": longest, "lora": lora}
     if not lora["prompt_ids_match"] or abs(lp_variant - lp_against) <= 1e-3:
-        yield fatal(f"LoRA check failed: {lora}")
+        yield abort(f"LoRA check failed: {lora}")
         return
 
     verdict_only = F.VERDICT_ONLY[variant]
@@ -484,7 +496,8 @@ def _shard_rows(variant: str, server: int, keys: list[str], manifest_bytes: byte
            "minutes": (time.time() - t_start) / 60}
 
 
-@app.function(image=image, gpu=GPU, secrets=[hf_read], timeout=CONTAINER_TIMEOUT_S)
+# single_use_containers (modal/app.py:931,982): a restart after a crash never lands in the container that crashed
+@app.function(image=image, gpu=GPU, secrets=[hf_read], timeout=CONTAINER_TIMEOUT_S, single_use_containers=True)
 def shard_rows(variant: str, server: int, keys: list[str], manifest_bytes: bytes, eval_bytes: bytes,
                runner_sha: str, repo_sha: str):
     yield from _shard_rows(variant, server, keys, manifest_bytes, eval_bytes, runner_sha, repo_sha)
@@ -494,7 +507,11 @@ def shard_rows(variant: str, server: int, keys: list[str], manifest_bytes: bytes
 
 
 class Stop(RuntimeError):
-    """Stop every container: a fatal check, or the fp16 gate failed."""
+    """Stop every container: an integrity failure (container check or a returned line that does not belong)."""
+
+
+class ModelStop(RuntimeError):
+    """Stop one model (both its servers): its fp16 gate failed. The other model goes on; nothing is merged."""
 
 
 @dataclass
@@ -520,6 +537,7 @@ class Collector:
     done: dict[str, dict[str, dict]] = field(default_factory=dict)
     errors: dict[str, list] = field(default_factory=dict)
     gate_errors: dict[str, set] = field(default_factory=dict)
+    stopped: dict[str, str] = field(default_factory=dict)
     gate: dict[str, Any] = field(default_factory=dict)
     attempts: list[dict] = field(default_factory=list)
     info: list[dict] = field(default_factory=list)
@@ -538,7 +556,10 @@ class Collector:
                     self._check(v, d)
                     self.done[v][d["key"]] = d
             if all(k in self.done[v] for k in self.setup.gate):
-                self._gate_check(v)
+                try:
+                    self._gate_check(v)
+                except ModelStop:
+                    pass  # recorded in self.stopped; this model is not run again
 
     def _check(self, v, line):
         from toolgate.eval import final_eval as F
@@ -558,20 +579,22 @@ class Collector:
         if self.gate[v] is not None:
             return
         gate = self.setup.gate
-        if not all(k in self.done[v] or k in self.gate_errors[v] for k in gate):
+        if not all(k in self.done[v] for k in gate):  # a gate key that failed is retried by the restart
             return
-        lines = [self.done[v][k] for k in gate if k in self.done[v]]
-        problems = E.gate_problems(lines, len(self.gate_errors[v]), F.VERDICT_ONLY[v])
+        lines = [self.done[v][k] for k in gate]
+        problems = E.gate_problems(lines, 0, F.VERDICT_ONLY[v])
         outcomes = Counter(E.outcome(d["raw_text"], F.VERDICT_ONLY[v]) for d in lines)
         self.gate[v] = {"rows": len(lines), "errors": len(self.gate_errors[v]), "outcomes": dict(outcomes),
                         "problems": problems}
         print(f"fp16 GATE {v}: rows {len(lines)}/{len(gate)}, outcomes {dict(outcomes)} ->",
               "PASS" if not problems else f"FAIL {problems}")
         if problems:
-            raise Stop(f"fp16 gate failed for {v}: {problems}")
+            self.stopped[v] = f"fp16 gate failed: {problems}"
+            raise ModelStop(self.stopped[v])
 
     def handle(self, v: str, s: int, msg: Mapping[str, Any]) -> str | None:
-        """Takes one message; returns the end status on an end message; raises Stop on fatal or a failed gate."""
+        """Takes one message; returns the end status on an end or abort message; raises Stop on an integrity failure,
+        ModelStop when this model's gate fails."""
         from toolgate.eval import final_eval as F
 
         kind = msg["type"]
@@ -586,16 +609,17 @@ class Collector:
         elif kind == "error":
             self.errors[v].append((msg["key"][:12], msg["error"]))
             if msg["key"] in self.setup.gate and msg["key"] not in self.done[v]:
-                self.gate_errors[v].add(msg["key"])
-                self._gate_check(v)
+                self.gate_errors[v].add(msg["key"])  # recorded; the key is retried, the gate waits for its line
         elif kind == "info":
             self.info.append({"variant": v, "server": s, **{k: x for k, x in msg.items() if k != "freeze"}})
             if msg.get("freeze"):
                 (self.setup.out_dir / "requirements-modal-final-eval.lock").write_text(msg["freeze"], encoding="utf-8")
             print(f"[{v} s{s}] {msg['what']}: " + json.dumps({k: x for k, x in msg.items()
                                                               if k not in ("type", "what", "freeze")})[:400])
-        elif kind == "fatal":
-            raise Stop(f"[{v} s{s}] {msg['problem']}")
+        elif kind == "integrity":
+            raise Stop(f"[{v} s{s}] integrity: {msg['problem']}")
+        elif kind == "abort":
+            return f"aborted: {msg['problem']}"
         elif kind == "end":
             return msg["status"]
         return None
@@ -610,9 +634,12 @@ Stream = Callable[[str, int, list[str]], AsyncIterator[Mapping[str, Any]]]
 
 
 async def shard_task(c: Collector, v: str, s: int, stream: Stream) -> str:
-    """Runs one model on one server until its keys are done, restarting a crashed container up to MAX_RESTARTS times.
-    Rows already returned are never asked for again."""
+    """Runs one model on one server until its keys are done. A container that crashes, hits its error cap or aborts
+    is replaced for the keys still missing (at most MAX_RESTARTS times); the other containers go on. Rows already
+    returned are never asked for again. Stop (integrity) ends everything; this model's failed gate ends this model."""
     for attempt in range(1 + MAX_RESTARTS):
+        if v in c.stopped:
+            return f"stopped: {c.stopped[v]}"
         todo = c.missing(v, s)
         if not todo:
             return "done"
@@ -622,8 +649,13 @@ async def shard_task(c: Collector, v: str, s: int, stream: Stream) -> str:
                 end = c.handle(v, s, msg)
                 if end is not None:
                     status, tail = end, msg.get("log_tail", "")
+                if v in c.stopped:  # the other server's gate check stopped this model: stop reading
+                    status = f"stopped: {c.stopped[v]}"
+                    break
         except Stop:
             raise
+        except ModelStop as e:
+            status = f"stopped: {e}"
         except Exception as e:  # a container that died: restart for the keys still missing
             status = f"crashed: {repr(e)[:300]}"
         if tail:
@@ -634,6 +666,8 @@ async def shard_task(c: Collector, v: str, s: int, stream: Stream) -> str:
         c.attempts.append({"variant": v, "server": s, "attempt": attempt, "keys": len(todo), "left": left,
                            "status": status, "minutes": round((time.time() - t0) / 60, 2)})
         print(f"[{v} s{s}] attempt {attempt}: {len(todo) - left}/{len(todo)} rows, {status}")
+    if v in c.stopped:
+        return f"stopped: {c.stopped[v]}"
     left = c.missing(v, s)
     return "done" if not left else f"{len(left)} keys missing after {MAX_RESTARTS} restarts"
 
@@ -657,7 +691,7 @@ def finish(c: Collector, status: Mapping[str, str], minutes: float) -> dict[str,
     s = c.setup
     record: dict[str, Any] = {"runner_sha": s.runner_sha, "repo_sha": s.repo_sha, "manifest_sha256": MANIFEST_SHA256,
                               "host": HOST, "pins": PINS, "minutes": minutes, "status": dict(status),
-                              "attempts": c.attempts, "info": c.info, "gate": c.gate,
+                              "attempts": c.attempts, "info": c.info, "gate": c.gate, "stopped_models": c.stopped,
                               "errors": {v: e[:20] for v, e in c.errors.items()}}
     lines = {v: list(c.done[v].values()) for v in MODAL_VARIANTS}
     complete = {v: set(c.done[v]) == s.eval_keys for v in MODAL_VARIANTS}
@@ -764,6 +798,7 @@ async def run_all(setup: Setup, stream: Stream, wall_limit_s: float = WALL_LIMIT
 
 @app.local_entrypoint()
 async def main() -> None:
+    sys.stdout.reconfigure(line_buffering=True)  # progress lines reach a redirected log as they happen
     setup = prepare()
 
     async def stream(v: str, s: int, keys: list[str]):
@@ -784,7 +819,8 @@ async def main() -> None:
 def dry_run(out: str) -> None:
     """The local half end to end on stand-in data: B1's outputs relabelled as every model (final_report standin) play
     the Kaggle folder (M3 cut to 737 rows, M2 to 457, as in the real one) and, served by a fake stream, the Modal
-    run: 5 M3 rows' verdicts swapped, a crash on M3 server 1 after 40 rows. Then merge. On the merged stand-in:
+    run: 5 M3 rows' verdicts swapped, a crash on M3 server 1 after 40 rows, an abort (LoRA check) on M2 server 0's
+    first container; both restart alone while the others go on. Then merge. On the merged stand-in:
     `make final-report OUTPUTS=<out>/merged OUT=<out>/report_final.md` and
     `make final-hosts MERGED=<out>/merged RECORD=<a copy of docs/eval_record.md>`."""
     from toolgate.eval import final_eval as F
@@ -807,10 +843,14 @@ def dry_run(out: str) -> None:
     setup.merged_dir = root / "merged"
     source = {v: {d["key"]: d for d in read_jsonl(full / F.output_name(v))} for v in MODAL_VARIANTS}
     flip = {d["key"] for d in read_jsonl(kaggle / "m3.jsonl")[100:105]}
-    crashed = set()
+    crashed, aborted = set(), set()
 
     async def stream(v: str, s: int, keys: list[str]):
         yield {"type": "info", "what": "host", "gpu": "dry run", "freeze": ""}
+        if (v, s) == ("m2", 0) and (v, s) not in aborted:
+            aborted.add((v, s))
+            yield {"type": "abort", "problem": "LoRA check failed (dry-run abort)"}
+            return
         for i, k in enumerate(keys):
             if v == "m3" and s == 1 and (v, s) not in crashed and i == 40:
                 crashed.add((v, s))
