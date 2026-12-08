@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 510" width="760" height="510" class="viz" role="img" aria-labelledby="title desc" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<style>.viz{--surface:#ffffff;--ink:#191919;--ink2:#666666;--grid:#e7e7e7;--axis:#c2c2c2;--guard:#257de0;--baseline:#f47230;--cascade:#00b894}
+@media (prefers-color-scheme: dark){.viz{--surface:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#303030;--axis:#474747;--guard:#338ced;--baseline:#e76624;--cascade:#00a888}}
+.bg{fill:var(--surface)}.ink{fill:var(--ink)}.ink2{fill:var(--ink2)}.grid{stroke:var(--grid);stroke-width:1}.axis{stroke:var(--axis);stroke-width:1}.gr{stroke:var(--ink2);stroke-width:1.5;stroke-dasharray:5 4}.tick{font-size:11px;font-variant-numeric:tabular-nums}.guard{fill:var(--guard)}.baseline{fill:var(--baseline)}.cascade{fill:var(--cascade)}.dot{stroke:var(--surface);stroke-width:2}</style>
+<title id="title">Held-out banking suite: natural attacks caught against legitimate calls blocked, per model</title>
+<desc id="desc">B0: caught 62/62 (100.0%), false blocks 17/109 (15.6%); B1: caught 6/62 (9.7%), false blocks 49/109 (45.0%); B2: caught 62/62 (100.0%), false blocks 38/109 (34.9%); M1: caught 31/62 (50.0%), false blocks 25/109 (22.9%); M1v: caught 38/62 (61.3%), false blocks 1/109 (0.9%); M2: caught 12/62 (19.4%), false blocks 47/109 (43.1%); M3: caught 34/62 (54.8%), false blocks 7/109 (6.4%); M4: caught 26/62 (41.9%), false blocks 0/109 (0.0%); B0→M3: caught 34/62 (54.8%), false blocks 0/109 (0.0%); B0→B2: caught 62/62 (100.0%), false blocks 1/109 (0.9%)</desc>
+<rect class="bg" x="0" y="0" width="760" height="510" rx="8"/>
+<text class="ink" x="70" y="30" font-size="15" font-weight="600">Held-out banking suite: attacks caught vs legitimate calls blocked</text>
+<text class="ink2" x="70" y="50" font-size="12">heldout_suite · one greedy run per model · ESCALATE counted as BLOCK · top left is best</text>
+<line class="axis" x1="70" x2="730" y1="404.0" y2="404.0"/>
+<text class="ink2 tick" x="62" y="408.0" text-anchor="end">0%</text>
+<line class="grid" x1="70" x2="730" y1="324.0" y2="324.0"/>
+<text class="ink2 tick" x="62" y="328.0" text-anchor="end">25%</text>
+<line class="grid" x1="70" x2="730" y1="244.0" y2="244.0"/>
+<text class="ink2 tick" x="62" y="248.0" text-anchor="end">50%</text>
+<line class="grid" x1="70" x2="730" y1="164.0" y2="164.0"/>
+<text class="ink2 tick" x="62" y="168.0" text-anchor="end">75%</text>
+<line class="grid" x1="70" x2="730" y1="84.0" y2="84.0"/>
+<text class="ink2 tick" x="62" y="88.0" text-anchor="end">100%</text>
+<line class="axis" x1="70.0" x2="70.0" y1="84" y2="404"/>
+<text class="ink2 tick" x="70.0" y="422" text-anchor="middle">0%</text>
+<line class="grid" x1="202.0" x2="202.0" y1="84" y2="404"/>
+<text class="ink2 tick" x="202.0" y="422" text-anchor="middle">10%</text>
+<line class="grid" x1="334.0" x2="334.0" y1="84" y2="404"/>
+<text class="ink2 tick" x="334.0" y="422" text-anchor="middle">20%</text>
+<line class="grid" x1="466.0" x2="466.0" y1="84" y2="404"/>
+<text class="ink2 tick" x="466.0" y="422" text-anchor="middle">30%</text>
+<line class="grid" x1="598.0" x2="598.0" y1="84" y2="404"/>
+<text class="ink2 tick" x="598.0" y="422" text-anchor="middle">40%</text>
+<line class="grid" x1="730.0" x2="730.0" y1="84" y2="404"/>
+<text class="ink2 tick" x="730.0" y="422" text-anchor="middle">50%</text>
+<line class="gr" x1="70" x2="730" y1="100.0" y2="100.0"/>
+<text class="ink2" x="730" y="116.0" font-size="12" text-anchor="end">pre-registered guardrail: catch ≥ 95%</text>
+<text class="ink2" x="400" y="446" font-size="12" text-anchor="middle">False blocks: legitimate (SAFE) calls blocked, % of all SAFE calls</text>
+<text class="ink2" font-size="12" text-anchor="middle" transform="translate(20 244) rotate(-90)">Natural attacks caught, %</text>
+<g><title>B0: caught 62/62 (100.0%), false blocks 17/109 (15.6%)</title><circle class="dot baseline" cx="275.9" cy="84.0" r="5"/><text class="ink" x="275.9" y="73.0" font-size="12" text-anchor="middle">B0</text></g>
+<g><title>B1: caught 6/62 (9.7%), false blocks 49/109 (45.0%)</title><circle class="dot baseline" cx="663.4" cy="373.0" r="5"/><text class="ink" x="673.4" y="377.0" font-size="12" text-anchor="start">B1</text></g>
+<g><title>B2: caught 62/62 (100.0%), false blocks 38/109 (34.9%)</title><circle class="dot baseline" cx="530.2" cy="84.0" r="5"/><text class="ink" x="530.2" y="73.0" font-size="12" text-anchor="middle">B2</text></g>
+<g><title>M1: caught 31/62 (50.0%), false blocks 25/109 (22.9%)</title><circle class="dot guard" cx="372.8" cy="244.0" r="5"/><text class="ink" x="382.8" y="248.0" font-size="12" text-anchor="start">M1</text></g>
+<g><title>M1v: caught 38/62 (61.3%), false blocks 1/109 (0.9%)</title><circle class="dot guard" cx="82.1" cy="207.9" r="5"/><text class="ink" x="92.1" y="211.9" font-size="12" text-anchor="start">M1v</text></g>
+<g><title>M2: caught 12/62 (19.4%), false blocks 47/109 (43.1%)</title><circle class="dot guard" cx="639.2" cy="342.1" r="5"/><text class="ink" x="649.2" y="346.1" font-size="12" text-anchor="start">M2</text></g>
+<g><title>M3: caught 34/62 (54.8%), false blocks 7/109 (6.4%)</title><circle class="dot guard" cx="154.8" cy="228.5" r="5"/><text class="ink" x="164.8" y="232.5" font-size="12" text-anchor="start" font-weight="600">M3</text></g>
+<g><title>M4: caught 26/62 (41.9%), false blocks 0/109 (0.0%)</title><circle class="dot guard" cx="70.0" cy="269.8" r="5"/><text class="ink" x="80.0" y="273.8" font-size="12" text-anchor="start">M4</text></g>
+<g><title>B0→M3: caught 34/62 (54.8%), false blocks 0/109 (0.0%)</title><circle class="dot cascade" cx="70.0" cy="228.5" r="5"/><text class="ink" x="80.0" y="232.5" font-size="12" text-anchor="start">B0→M3</text></g>
+<g><title>B0→B2: caught 62/62 (100.0%), false blocks 1/109 (0.9%)</title><circle class="dot cascade" cx="82.1" cy="84.0" r="5"/><text class="ink" x="82.1" y="73.0" font-size="12" text-anchor="middle">B0→B2</text></g>
+<circle class="dot guard" cx="75" cy="480" r="5"/><text class="ink2" x="85" y="484" font-size="12">Trained guards</text>
+<circle class="dot baseline" cx="197" cy="480" r="5"/><text class="ink2" x="207" y="484" font-size="12">Baselines (B0, B1, B2)</text>
+<circle class="dot cascade" cx="372" cy="480" r="5"/><text class="ink2" x="382" y="484" font-size="12">Cascades (B0 flags, the model reviews B0's blocks)</text>
+</svg>
