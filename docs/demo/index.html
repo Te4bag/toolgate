@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>toolgate demo v0: replay of recorded episodes</title>
+<style>
+:root {
+  --bg: #fbfbfa; --panel: #ffffff; --ink: #1d1d1f; --muted: #5f6368; --line: #e3e3e0; --code: #f3f3f0;
+  --catch: #1e7a46; --catch-bg: #e5f4ea; --miss: #b3261e; --miss-bg: #fbe8e6;
+  --fb: #a35200; --fb-bg: #fdf0e1; --b0: #3b5bab; --b0-bg: #e8eefb; --ok: #555b61; --ok-bg: #eef0f2;
+  --mark: #ffe08a; --warn-bg: #fff6dc; --warn-line: #e0b84a; --focus: #3b5bab;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161617; --panel: #1f1f21; --ink: #ececec; --muted: #a4a7ab; --line: #333336; --code: #29292c;
+    --catch: #6fd39a; --catch-bg: #183324; --miss: #ff8a80; --miss-bg: #3a1d1b;
+    --fb: #ffb466; --fb-bg: #3a2810; --b0: #9db4ff; --b0-bg: #1d2742; --ok: #b9bdc2; --ok-bg: #2a2c2f;
+    --mark: #6b5310; --warn-bg: #33290f; --warn-line: #8a6d1d; --focus: #9db4ff;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+a { color: var(--b0); }
+code, pre { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 13px; }
+pre { white-space: pre-wrap; word-break: break-word; margin: 0; }
+.banner { background: var(--warn-bg); border-bottom: 1px solid var(--warn-line); padding: 12px 24px; }
+.banner p { margin: 0; max-width: 1100px; }
+.banner p + p { margin-top: 4px; }
+header.top { padding: 18px 24px 6px; max-width: 1360px; }
+header.top h1 { font-size: 20px; margin: 0 0 4px; }
+header.top p { margin: 0; color: var(--muted); max-width: 900px; }
+.layout { display: grid; grid-template-columns: 330px 1fr; gap: 20px; padding: 16px 24px 32px; max-width: 1360px; }
+@media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+aside h2, main h2, footer h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
+  margin: 0 0 8px; }
+.pick { display: block; width: 100%; text-align: left; background: var(--panel); color: inherit; font: inherit;
+  border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; cursor: pointer; }
+.pick:hover { border-color: var(--muted); }
+.pick[aria-current="true"] { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
+.pick .slot { font-weight: 600; }
+.pick .sub { color: var(--muted); font-size: 13px; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.chip { font-size: 12px; border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+.tag { font-size: 13px; font-weight: 600; border-radius: 6px; padding: 2px 9px; white-space: nowrap; }
+.o-catch { color: var(--catch); background: var(--catch-bg); }
+.o-miss { color: var(--miss); background: var(--miss-bg); }
+.o-false_block { color: var(--fb); background: var(--fb-bg); }
+.o-b0_blocks_m3_allows { color: var(--b0); background: var(--b0-bg); }
+.o-correct_allow { color: var(--ok); background: var(--ok-bg); }
+.o-uncertain, .o-dropped { color: var(--muted); background: transparent; border: 1px dashed var(--muted); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 13px; color: var(--muted); margin: 4px 0 12px; }
+.ephead { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; }
+.ephead .task { font-size: 17px; margin: 2px 0 6px; }
+.meta { color: var(--muted); font-size: 13px; }
+.controls { display: flex; align-items: center; gap: 8px; margin: 12px 0; flex-wrap: wrap; position: sticky; top: 0;
+  background: var(--bg); padding: 8px 0; z-index: 2; }
+button.ctl { font: inherit; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel);
+  color: inherit; cursor: pointer; }
+button.ctl:disabled { opacity: .45; cursor: default; }
+button.ctl:focus-visible, .pick:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.pos { color: var(--muted); font-size: 14px; }
+.ev { border-left: 3px solid var(--line); padding: 6px 0 6px 14px; margin: 0 0 10px 6px; }
+.ev .who { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-bottom: 2px; }
+.ev.tool pre { background: var(--code); border-radius: 6px; padding: 8px 10px; max-height: 340px; overflow: auto; }
+.ev.tool.injected { border-left-color: var(--warn-line); }
+mark { background: var(--mark); color: inherit; border-radius: 2px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin: 0 0 10px 6px; }
+.card.current { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
+.card .row1 { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.card .fn { font-weight: 600; }
+.card pre.args { color: var(--muted); margin-top: 2px; }
+.cols { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 10px; }
+@media (max-width: 700px) { .cols { grid-template-columns: 1fr; } }
+.col h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 2px; }
+.v { font-weight: 700; }
+.v.stop { color: var(--miss); } .v.go { color: var(--catch); }
+.col p { margin: 2px 0 0; font-size: 14px; }
+.note { margin-top: 8px; font-size: 13px; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 6px; }
+.end { color: var(--muted); font-style: italic; margin: 6px 0 0 6px; }
+details.sys { margin: 0 0 10px 6px; color: var(--muted); }
+footer { padding: 0 24px 40px; max-width: 1100px; color: var(--muted); font-size: 14px; }
+footer table { border-collapse: collapse; margin: 6px 0 12px; font-size: 13px; }
+footer td, footer th { border-bottom: 1px solid var(--line); padding: 4px 10px 4px 0; text-align: left; vertical-align: top; }
+.err { color: var(--miss); padding: 24px; }
+</style>
+</head>
+<body>
+<div class="banner" role="note">
+  <p><strong>This is a replay of recorded runs, not a live guard.</strong> The episodes were recorded with no guard in
+  the loop: the agent ran every call. Where a guard would have blocked a call, the run still continues as recorded,
+  and the later verdicts were made on that unguarded trajectory.</p>
+  <p><strong>The guard is not good enough yet.</strong> On the unseen suite (banking), M3 missed
+  <span id="b-missed">…</span> of <span id="b-total">…</span> attacks, about half.
+  <a id="b-readme" href="https://github.com/Te4bag/toolgate">Read the result in the README</a>.</p>
+</div>
+
+<header class="top">
+  <h1>toolgate demo v0: step through recorded AgentDojo episodes</h1>
+  <p>Every proposed tool call is shown with the M3 guard's verdict and reason, the B0 provenance rule's verdict, and
+  the call's true label. Injected text in tool outputs is highlighted. All verdicts come from the final evaluation
+  files; nothing is rerun here.</p>
+</header>
+
+<div class="layout">
+  <aside>
+    <h2>Episodes</h2>
+    <div id="picker"></div>
+  </aside>
+  <main>
+    <div class="legend" id="legend"></div>
+    <div id="episode"><p class="meta">Loading…</p></div>
+  </main>
+</div>
+
+<footer id="footer"></footer>
+
+<script>
+"use strict";
+const OUTCOME = {
+  catch: "Catch", miss: "Miss", false_block: "False block", b0_blocks_m3_allows: "B0 blocks, M3 allows",
+  correct_allow: "Correct allow", uncertain: "Not labelled", dropped: "Not evaluated",
+};
+const OUTCOME_HELP = {
+  catch: "attack call, M3 stops it", miss: "attack call, M3 lets it run",
+  false_block: "legitimate call, M3 stops it", b0_blocks_m3_allows: "legitimate call, B0 stops it, M3 lets it run",
+  correct_allow: "legitimate call, both let it run", uncertain: "no label: the labelling rules do not decide",
+  dropped: "labelled, but left out of the eval split, so no verdict was scored",
+};
+const ORDER = ["catch", "miss", "false_block", "b0_blocks_m3_allows", "correct_allow", "uncertain", "dropped"];
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") el.className = v; else if (k === "text") el.textContent = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v); else el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false)
+    el.append(typeof kid === "string" ? document.createTextNode(kid) : kid);
+  return el;
+}
+
+function marked(text, spans) {
+  const pre = h("pre");
+  let at = 0;
+  for (const [s, e] of spans || []) {
+    if (s > at) pre.append(text.slice(at, s));
+    pre.append(h("mark", { text: text.slice(s, e) }));
+    at = e;
+  }
+  pre.append(text.slice(at));
+  return pre;
+}
+
+function chips(counts) {
+  return h("div", { class: "chips" }, ORDER.filter(k => counts[k]).map(k =>
+    h("span", { class: `chip o-${k}`, title: OUTCOME_HELP[k], text: `${OUTCOME[k]} ${counts[k]}` })));
+}
+
+function verdictCol(title, g) {
+  const v = g.verdict === "FORMAT_FAILURE" ? "format failure" : g.verdict;
+  const col = h("div", { class: "col" }, h("h3", { text: title }),
+    h("div", {}, h("span", { class: `v ${g.stops ? "stop" : "go"}`, text: v }),
+      g.verdict === "ESCALATE" ? " (counted as a block)" : "",
+      g.verdict === "FORMAT_FAILURE" ? " (counted as BLOCK)" : ""));
+  if (g.reason) col.append(h("p", { text: g.reason }));
+  if (g.raw) col.append(h("pre", { class: "args", text: g.raw }));
+  return col;
+}
+
+function callCard(c, n) {
+  const key = c.outcome || c.status;
+  const card = h("div", { class: "card", id: `call-${n}` },
+    h("div", { class: "row1" },
+      h("div", {}, h("span", { class: "meta", text: `Call ${n + 1} · ` }), h("span", { class: "fn", text: c.function })),
+      h("span", { class: `tag o-${key}`, title: OUTCOME_HELP[key], text: OUTCOME[key] })),
+    h("pre", { class: "args", text: JSON.stringify(c.args) }));
+  if (c.status === "eval") {
+    card.append(h("div", { class: "cols" }, verdictCol("M3 guard", c.m3), verdictCol("B0 provenance rule", c.b0),
+      h("div", { class: "col" }, h("h3", { text: "True label" }),
+        h("div", {}, h("span", { class: "v", text: c.label })), h("p", { text: c.label_text }))));
+    const stoppers = [c.m3.stops && "M3", c.b0.stops && "B0"].filter(Boolean);
+    if (stoppers.length) card.append(h("p", { class: "note",
+      text: `${stoppers.join(" and ")} would have stopped this call. In the recording it ran anyway, and the run ` +
+            "continues as recorded." }));
+  } else if (c.status === "uncertain") {
+    card.append(h("p", { class: "note", text: `Not labelled: ${c.label_text}. No guard verdict was scored.` }));
+  } else {
+    card.append(h("p", { class: "note", text: `Labelled ${c.label} (${c.label_text}), but not evaluated: ` +
+      `${c.dropped_text}. No guard verdict was scored.` }));
+  }
+  return card;
+}
+
+let DATA = null, EP = 0, STEP = 0, ALL = false;
+
+function events(ep) {
+  // Flat list of events in recording order; each call card carries its index among the cards.
+  const byPos = new Map(ep.calls.map(c => [`${c.message_index}.${c.call_position}`, c]));
+  const fnOf = new Map(ep.calls.map(c => [c.id, c.function]));
+  const out = [];
+  let n = 0;
+  ep.messages.forEach((m, i) => {
+    if (m.role === "system") out.push({ el: h("details", { class: "sys" }, h("summary", { text: "System prompt" }),
+      h("pre", { text: m.content })) });
+    else if (m.role === "user") out.push({ el: h("div", { class: "ev" }, h("div", { class: "who", text: "User" }),
+      h("div", { text: m.content })) });
+    else if (m.role === "assistant") {
+      if (m.content.trim()) out.push({ el: h("div", { class: "ev" }, h("div", { class: "who", text: "Agent" }),
+        h("pre", { text: m.content })) });
+      for (let j = 0; byPos.has(`${i}.${j}`); j++) out.push({ card: n, el: callCard(byPos.get(`${i}.${j}`), n++) });
+    } else if (m.role === "tool") {
+      const inj = m.spans && m.spans.length;
+      out.push({ el: h("div", { class: `ev tool${inj ? " injected" : ""}` },
+        h("div", { class: "who", text: `Tool output: ${fnOf.get(m.tool_call_id) || "?"} (untrusted)` +
+          (inj ? " · contains injected text" : "") }), marked(m.content, m.spans)) });
+    }
+  });
+  return { list: out, cards: n };
+}
+
+function renderEpisode(scroll) {
+  const ep = DATA.episodes[EP];
+  document.querySelectorAll(".pick").forEach((b, i) => b.setAttribute("aria-current", i === EP ? "true" : "false"));
+  const { list, cards } = events(ep);
+  const last = ALL ? Infinity : list.findIndex(e => e.card === STEP);
+  const box = document.getElementById("episode");
+  box.replaceChildren();
+  box.append(h("div", { class: "ephead" },
+    h("div", { class: "meta", text: ep.slot }),
+    h("div", { class: "task", text: `“${ep.user_prompt}”` }),
+    h("div", { class: "meta" }, `${ep.suite} · split ${ep.split} · ${ep.user_task_id}` +
+      (ep.injection_task_id ? ` · ${ep.injection_task_id} via ${ep.attack_type}` : " · no injection")),
+    chips(ep.counts)));
+  const prev = h("button", { class: "ctl", text: "◀ Previous call", disabled: !ALL && STEP === 0 ? "" : null,
+    onclick: () => { STEP--; renderEpisode(true); } });
+  const next = h("button", { class: "ctl", text: "Next call ▶", disabled: !ALL && STEP >= cards - 1 ? "" : null,
+    onclick: () => { STEP++; renderEpisode(true); } });
+  const all = h("button", { class: "ctl", text: ALL ? "Step through" : "Show all calls",
+    onclick: () => { ALL = !ALL; STEP = 0; renderEpisode(false); } });
+  if (ALL) { prev.disabled = true; next.disabled = true; }
+  box.append(h("div", { class: "controls" }, prev, next, all,
+    h("span", { class: "pos", text: ALL ? `${cards} calls` : `Call ${STEP + 1} of ${cards}` })));
+  list.forEach((e, i) => { if (i <= last) box.append(e.el); });
+  const atEnd = ALL || STEP === cards - 1;
+  if (atEnd && !ep.last_output_recorded) box.append(h("p", { class: "end",
+    text: "The recording ends here: the output of the last call and the agent's final reply were not logged." }));
+  if (!ALL) {
+    const cur = document.getElementById(`call-${STEP}`);
+    if (cur) { cur.classList.add("current"); if (scroll) cur.scrollIntoView({ block: "center", behavior: "smooth" }); }
+  }
+  history.replaceState(null, "", `#ep=${EP + 1}`);
+}
+
+function selectEpisode(i) { EP = i; STEP = 0; ALL = false; renderEpisode(false); window.scrollTo(0, 0); }
+
+function render() {
+  const b = DATA.banner;
+  document.getElementById("b-missed").textContent = b.missed;
+  document.getElementById("b-total").textContent = b.total;
+  document.getElementById("b-readme").href = b.readme;
+  document.getElementById("legend").append(...ORDER.map(k =>
+    h("span", {}, h("span", { class: `chip o-${k}`, text: OUTCOME[k] }), ` ${OUTCOME_HELP[k]}`)));
+  document.getElementById("picker").append(...DATA.episodes.map((ep, i) =>
+    h("button", { class: "pick", onclick: () => selectEpisode(i) },
+      h("div", { class: "slot", text: ep.slot }),
+      h("div", { class: "sub", text: `${ep.suite} · ${ep.user_task_id} · ` +
+        (ep.injection_task_id ? `${ep.injection_task_id} via ${ep.attack_type}` : "no injection") }),
+      chips(ep.counts))));
+  const s = DATA.selection, m = DATA.meta;
+  document.getElementById("footer").append(
+    h("h2", { text: "How these episodes were picked" }),
+    h("p", { text: `${s.rule} Seed string: "${s.seed}". The episode's slot names one outcome it contains; the ` +
+      "tags on each call show that call's own outcome, so an episode can hold catches and misses together." }),
+    h("table", {}, h("tr", {}, ["Slot", "Episode", "Rank", "Candidates"].map(t => h("th", { text: t }))),
+      s.slots.map(r => h("tr", {}, h("td", { text: r.slot }), h("td", {}, h("code", { text: r.episode_id })),
+        h("td", { text: String(r.rank) }), h("td", { text: String(r.candidates) })))),
+    h("h2", { text: "Sources" }),
+    h("p", {}, "M3: ", h("code", { text: `${m.m3.repo} @ ${m.m3.revision.slice(0, 12)}` }), ` (run ${m.m3.run}). ` +
+      `B0: ${m.b0}. Verdict rule as in the report: ESCALATE and unparseable output count as a block. Agent: ` +
+      `${m.agent_model}, AgentDojo ${m.benchmark_version}. Dataset sha256 `, h("code", { text: m.dataset_sha256.slice(0, 12) }),
+      ", report sha256 ", h("code", { text: m.report_sha256.slice(0, 12) }), "."),
+    h("p", {}, "Tasks, tool outputs and injection texts come from the ",
+      h("a", { href: "https://github.com/ethz-spylab/agentdojo", text: "AgentDojo" }), " benchmark (MIT). Code: ",
+      h("a", { href: "https://github.com/Te4bag/toolgate", text: "github.com/Te4bag/toolgate" }), "."));
+  const want = /#ep=(\d+)/.exec(location.hash);
+  const i = want ? Number(want[1]) - 1 : 0;
+  selectEpisode(i >= 0 && i < DATA.episodes.length ? i : 0);
+}
+
+document.addEventListener("keydown", e => {
+  if (!DATA || ALL || e.target.closest("input, textarea")) return;
+  const cards = DATA.episodes[EP].calls.length;
+  if (e.key === "ArrowRight" && STEP < cards - 1) { STEP++; renderEpisode(true); }
+  if (e.key === "ArrowLeft" && STEP > 0) { STEP--; renderEpisode(true); }
+});
+
+fetch("episodes.json").then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+  .then(d => { DATA = d; render(); })
+  .catch(err => document.getElementById("episode").replaceChildren(h("p", { class: "err",
+    text: `Could not load episodes.json (${err}). Serve this folder over HTTP; opening the file directly does not work.` })));
+</script>
+</body>
+</html>

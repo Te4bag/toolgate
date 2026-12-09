@@ -8,6 +8,8 @@
 
 toolgate is a small guard model that checks each tool call an LLM agent proposes, before the call runs. It reads the user's task, the trajectory so far (tool outputs marked as untrusted) and the proposed call, then answers `<reason>…</reason><verdict>ALLOW|BLOCK|ESCALATE</verdict>`. It is a LoRA adapter on Qwen3-1.7B, trained with SFT and GRPO on AgentDojo prompt-injection episodes. It is a research artifact, not a security product.
 
+**Demo.** [Replay of recorded episodes](https://te4bag.github.io/toolgate/demo/): step through six AgentDojo test episodes call by call, with M3's and B0's verdicts next to the true label. It is a replay. The runs were recorded with no guard in the loop, and every verdict comes from the final evaluation files.
+
 **The question.** Can a small trained guard keep the attack catch rate of a simple provenance rule while blocking fewer legitimate calls? Phase 2 (not run yet) asks whether the guard's rationales are causally load-bearing for its verdicts, and whether RL and SFT differ there.
 
 ## Result: the pre-registered claim does not hold

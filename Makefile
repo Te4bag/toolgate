@@ -7,7 +7,7 @@ export PYTHONUTF8 := 1
 # Modal job scripts (train-sft, train-grpo, guard serving) live here.
 MODAL_JOBS := modal_jobs
 
-.PHONY: help install lock data writer-input rationale-report sft-data sft-estimate train-sft push-sft val-input sft-eval-report signal-input signal-report grpo-data grpo-estimate train-grpo-timing train-grpo-smoke train-grpo push-grpo final-input final-standin final-report final-modal final-modal-dry final-modal-merge final-hosts readme readme-check eval serve test
+.PHONY: help install lock data writer-input rationale-report sft-data sft-estimate train-sft push-sft val-input sft-eval-report signal-input signal-report grpo-data grpo-estimate train-grpo-timing train-grpo-smoke train-grpo push-grpo final-input final-standin final-report final-modal final-modal-dry final-modal-merge final-hosts readme readme-check demo demo-check eval serve test
 
 help:
 	@echo "Targets:"
@@ -39,6 +39,8 @@ help:
 	@echo "  final-hosts  rows per host + cross-host flips into docs/eval_record.md (MERGED=<folder>, RECORD=)"
 	@echo "  readme      generate README.md and docs/figures/heldout_suite.svg from the eval reports (needs data/eval)"
 	@echo "  readme-check  fail if README.md or the figure differs from a fresh render, or the template types a result"
+	@echo "  demo        build docs/demo/episodes.json (six recorded test episodes, M3 + B0 verdicts) from data/"
+	@echo "  demo-check  fail if docs/demo/episodes.json differs from a fresh build"
 	@echo "  eval        classifier + end-to-end evaluation          (Day 4/9/10)"
 	@echo "  serve       FastAPI service                             (Day 11)"
 	@echo "  test        run pytest"
@@ -149,6 +151,13 @@ readme:
 
 readme-check:
 	$(PY) scripts/readme_numbers.py --check
+
+# Demo v0: a replay page served by GitHub Pages from docs/; only the six picked episodes go public (Day 10 decisions).
+demo:
+	$(PY) scripts/build_demo.py
+
+demo-check:
+	$(PY) scripts/build_demo.py --check
 
 eval:
 	@echo "eval: not implemented yet (Day 4/9/10)"
