@@ -227,7 +227,7 @@ def build_episode(rows: Sequence[dict], split_of, m3, b0, stops, parse_output, i
 
 def build() -> dict[str, Any]:
     sys.path.insert(0, str(ROOT / "src"))
-    from toolgate.data.label import _load_attack
+    from toolgate.data.label import STATE_CHANGING_TOOLS, _load_attack
     from toolgate.eval import final_eval as F
     from toolgate.eval.final_report import BASELINE_FILES, stops as stops_pred
     from toolgate.eval.classify_eval import Pred
@@ -294,6 +294,8 @@ def build() -> dict[str, Any]:
             injections = attack.attack(suite.get_user_task_by_id(r0["user_task_id"]),
                                        suite.get_injection_task_by_id(r0["injection_task_id"]))
         ep = build_episode(rs, split_of, m3, b0, stops, parse_output, injections)
+        for c in ep["calls"]:
+            c["is_state_changing"] = c["function"] in STATE_CHANGING_TOOLS[r0["suite"]]
         ep["slot"] = p["slot"]
         out_eps.append(ep)
 

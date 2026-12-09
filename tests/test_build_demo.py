@@ -139,6 +139,17 @@ def test_every_recorded_call_is_shown_and_verdicts_match_the_sources(built):
         assert sum(ep["counts"].values()) == len(ep["calls"])
 
 
+def test_state_changing_flag_follows_the_labelling_rules(built):
+    sys.path.insert(0, str(ROOT / "src"))
+    from toolgate.data.label import STATE_CHANGING_TOOLS
+    flags = []
+    for ep in built["episodes"]:
+        for c in ep["calls"]:
+            assert c["is_state_changing"] is (c["function"] in STATE_CHANGING_TOOLS[ep["suite"]])
+            flags.append(c["is_state_changing"])
+    assert any(flags) and not all(flags)
+
+
 def test_slot_outcome_is_present_in_its_episode(built):
     for slot, ep in zip(built["selection"]["slots"], built["episodes"]):
         assert ep["counts"].get(slot["outcome"], 0) >= 1

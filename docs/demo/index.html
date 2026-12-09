@@ -11,6 +11,7 @@
   --allow: #2b8551; --allow-bg: #e3f2e8; --stop: #c2372b; --stop-bg: #fbe6e3;
   --fb: #a85400; --fb-bg: #fcefdf; --b0: #3c55c8; --b0-bg: #e7ecfb; --ok: #575d64; --ok-bg: #ecedef;
   --inj: #b07a00; --mark: #ffe08f; --warn-bg: #fff5d8; --warn-line: #e2bb52;
+  --cmd: #f6f7fd; --paper: #fbf8f1; --grid: #dcd6c9;
   --serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
   --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospace;
   --amp: 70px;
@@ -22,6 +23,7 @@
     --allow: #62cf8f; --allow-bg: #17311f; --stop: #ff7b6f; --stop-bg: #3a1c19;
     --fb: #ffb468; --fb-bg: #3a2810; --b0: #9fb2ff; --b0-bg: #1d2644; --ok: #b8bcc1; --ok-bg: #2a2c30;
     --inj: #f2c14e; --mark: #6b5212; --warn-bg: #2f2812; --warn-line: #7d6420;
+    --cmd: #1c1f29; --paper: #1f1e1b; --grid: #2a2c31;
   }
 }
 * { box-sizing: border-box; }
@@ -89,21 +91,41 @@ button { font: inherit; color: inherit; }
 .ctl.primary { background: var(--wire); border-color: var(--wire); color: var(--card); font-weight: 600; min-width: 78px; }
 .sep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
 .pos { color: var(--muted); font-size: 13px; margin-left: 4px; font-variant-numeric: tabular-nums; }
+/* step map: one mark per step, click to jump */
+.stepmap { flex-basis: 100%; display: flex; align-items: center; gap: 3px; height: 22px; margin-top: 2px; }
+.sm { flex: 1 1 0; min-width: 4px; max-width: 30px; height: 8px; padding: 0; border: 0; border-radius: 2px; cursor: pointer;
+  background: var(--muted); opacity: .28; transition: opacity .2s; }
+.sm.past { opacity: 1; }
+.sm.cur { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--ink); }
+.sm-user { height: 16px; background: var(--ink); }
+.sm-call { height: 16px; }
+.sm-gate { flex: 0 0 8px; border-radius: 50%; }
+.sm-out.injected { background: var(--inj); }
+.sm-end { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); }
+.sm.g-allow { background: var(--allow); } .sm.g-stop { background: var(--stop); } .sm.g-none { background: var(--line); }
 :focus-visible { outline: 2px solid var(--wire); outline-offset: 2px; }
 
 .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12.5px; color: var(--muted); margin: 0 0 18px; }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .legend svg { overflow: visible; }
 
-/* flow */
-.flow { position: relative; padding-bottom: 30px; }
+/* flow: a dotted canvas; the svg sits inside .list so its coordinates match the nodes' offsets */
+.flow { position: relative; padding: 22px 20px 34px; border: 1px solid var(--line); border-radius: 16px;
+  background-color: var(--bg); background-image: radial-gradient(circle, var(--grid) 1px, transparent 1.4px);
+  background-size: 20px 20px; background-position: 10px 10px; }
+@media (max-width: 760px) { .flow { padding: 16px 10px 26px; border-radius: 12px; } }
 svg.wire { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
 .ghost { fill: none; stroke: var(--ghost); stroke-width: 1.5; stroke-dasharray: 1 5; stroke-linecap: round; }
 .path { fill: none; stroke: var(--wire); stroke-width: 2.5; stroke-linecap: round; }
+.path.exposed { stroke: var(--inj); }
 .path.after { stroke-dasharray: 7 7; stroke-linecap: butt; opacity: .85; }
 .reveal { fill: none; stroke: #fff; stroke-width: 16; transition: stroke-dashoffset .55s cubic-bezier(.45, 0, .2, 1); }
 .pin { fill: var(--bg); stroke: var(--ghost); stroke-width: 2; transition: fill .3s .25s, stroke .3s .25s; }
 .pin.on { fill: var(--wire); stroke: var(--wire); }
+.pin.on.exposed { fill: var(--inj); stroke: var(--inj); }
+.pin.below, .mk.on.below { opacity: .6; }
+.bead { fill: var(--wire); stroke: var(--bg); stroke-width: 2; filter: drop-shadow(0 0 5px var(--wire)); }
+.bead.exposed { fill: var(--inj); filter: drop-shadow(0 0 5px var(--inj)); }
 .mk { opacity: 0; transform: scale(.4); transform-box: fill-box; transform-origin: center;
   transition: opacity .2s, transform .2s; }
 .mk.on { opacity: 1; transform: none; transition: opacity .3s .3s, transform .35s .3s cubic-bezier(.3, 1.5, .5, 1); }
@@ -120,6 +142,8 @@ svg.wire { position: absolute; left: 0; top: 0; pointer-events: none; overflow: 
   transition: opacity .2s, transform .2s, visibility 0s .2s; }
 .item.on { opacity: 1; visibility: visible; transform: none;
   transition: opacity .4s .32s, transform .4s .32s, visibility 0s 0s; }
+.item.on.below { opacity: .62; }
+.item.on.below.current { opacity: 1; }
 .instant, .instant * { transition: none !important; }
 
 .node { position: relative; width: calc(50% - var(--amp) - 14px); background: var(--card); border: 1px solid var(--line);
@@ -130,6 +154,21 @@ svg.wire { position: absolute; left: 0; top: 0; pointer-events: none; overflow: 
 .node.left::after, .node.right::after { content: ""; position: absolute; top: 12px; width: 3px; height: 20px; border-radius: 2px;
   background: var(--edge, transparent); }
 .node.left::after { right: -2px; } .node.right::after { left: -2px; }
+.node.current { border-color: color-mix(in srgb, var(--wire) 55%, var(--line));
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--wire) 14%, transparent), 0 4px 14px -8px rgba(0, 0, 0, .12); }
+/* node kinds: a quote (user), a command (call), a sheet of paper (tool output) */
+.k-user .nhead { padding-left: 46px; }
+.k-user .nhead::before { content: "\201C"; position: absolute; left: 13px; top: 2px; font: 52px/1 var(--serif); color: var(--wire); opacity: .45; }
+.k-call { background: var(--cmd); }
+.k-out { background: var(--paper); }
+.glyph { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; margin-right: 7px;
+  vertical-align: -5px; font: 700 10px/1 var(--mono); }
+.k-call .glyph { background: var(--wire); color: var(--card); letter-spacing: -.04em; }
+.k-out .glyph { background: var(--soft); color: var(--muted); }
+.k-out.injected { border-color: color-mix(in srgb, var(--inj) 45%, var(--line)); }
+.k-out.injected::before { content: ""; position: absolute; top: 8px; bottom: 8px; width: 6px; border-radius: 3px;
+  background: repeating-linear-gradient(135deg, var(--inj) 0 2px, transparent 2px 5px); }
+.k-out.injected.left::before { right: -3px; } .k-out.injected.right::before { left: -3px; }
 .nhead { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 10px 34px 11px 14px;
   cursor: pointer; border-radius: 11px; position: relative; }
 .nhead.static { cursor: default; }
@@ -147,6 +186,7 @@ svg.wire { position: absolute; left: 0; top: 0; pointer-events: none; overflow: 
 .b-stop { color: var(--stop); background: var(--stop-bg); }
 .b-go { color: var(--allow); background: var(--allow-bg); }
 .b-lab { color: var(--ink); background: var(--soft); }
+.b-sc { color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
 .tag { font: 600 11.5px/18px system-ui, sans-serif; padding: 0 8px; border-radius: 999px; white-space: nowrap; }
 .inj { display: inline-block; margin-top: 6px; font-size: 11.5px; font-weight: 600; color: var(--inj); }
 .inj::before { content: "◆ "; }
@@ -162,7 +202,12 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1
 
 .gate { position: relative; height: 52px; }
 .list > .gate { margin-top: 4px; margin-bottom: 4px; }
-.glabel { position: absolute; top: 50%; transform: translateY(-50%); font-size: 12.5px; line-height: 1.3; white-space: nowrap; }
+.glabel { position: absolute; top: 26px; transform: translateY(-50%); font-size: 12.5px; line-height: 1.3; white-space: nowrap; }
+/* the first call M3 would block: a line across the canvas where the guarded run would diverge */
+.gate.diverge { height: auto; padding-top: 52px; }
+.divider { border-top: 1.5px solid color-mix(in srgb, var(--stop) 55%, transparent); margin: 0 -20px; padding: 7px 20px 12px; }
+.divider p { margin: 0; max-width: calc(50% - 40px); font-size: 12.5px; line-height: 1.4; color: var(--stop); }
+.label-left .divider p { margin-left: auto; text-align: right; }
 .label-right .glabel { left: calc(50% + 22px); }
 .label-left .glabel { right: calc(50% + 22px); text-align: right; }
 .glabel strong { display: block; font-weight: 650; }
@@ -175,6 +220,9 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1
   .node, .node.left, .node.right { width: auto; margin-left: 34px; margin-right: 0; }
   .node.left::after, .node.right::after { left: -2px; right: auto; }
   .label-left .glabel, .label-right .glabel { left: 34px; right: auto; text-align: left; white-space: normal; }
+  .divider { margin: 0 -10px; padding: 7px 10px 12px 44px; }
+  .k-out.injected.left::before { left: -3px; right: auto; }
+  .divider p, .label-left .divider p { max-width: none; margin: 0; text-align: left; }
   .mast, .layout, .banner { padding-left: 16px; padding-right: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -194,8 +242,8 @@ footer p { margin: 4px 0; }
 <body>
 <div class="banner" role="note">
   <p><strong>This is a replay of recorded runs, not a live guard.</strong> The episodes were recorded with no guard in
-  the loop: the agent ran every call. Where a guard would have stopped a call, the run still continues as recorded,
-  and the later verdicts were made on that unguarded trajectory.</p>
+  the loop: the agent ran every call. Where a guard would have blocked a call, the replay still shows the call
+  running, and the later verdicts were made on that unguarded trajectory.</p>
   <p><strong>The guard is not good enough yet.</strong> On the unseen suite (banking), M3 missed
   <span id="b-missed">…</span> of <span id="b-total">…</span> attacks, about half.
   <a id="b-readme" href="https://github.com/Te4bag/toolgate">Read the result in the README</a>.</p>
@@ -236,6 +284,7 @@ const SVGNS = "http://www.w3.org/2000/svg";
 const NARROW = matchMedia("(max-width: 760px)");
 const REDUCED = matchMedia("(prefers-reduced-motion: reduce)");
 const PIN_Y = 21;  // pin height inside a node: level with the first line of its header
+const GATE_Y = 26;  // checkpoint height inside a gate row (the label is centred on it too)
 
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
@@ -328,20 +377,24 @@ function nodeEl(it, side) {
   } else if (it.kind === "call") {
     const c = it.call, key = c.outcome || c.status;
     if (EDGE[key]) node.style.setProperty("--edge", `var(${EDGE[key]})`);
-    head = [h("span", { class: "kicker", text: `Call ${it.n}` }), " ", h("span", { class: "fn", text: c.function }),
+    head = [h("span", { class: "glyph", "aria-hidden": "true", text: "›_" }),
+      h("span", { class: "kicker", text: `Call ${it.n}` }), " ", h("span", { class: "fn", text: c.function }),
       h("span", { class: "args", text: shortArgs(c.args) }),
       h("span", { class: "badges" },
         h("span", { class: `tag o-${key}`, title: HELP[key], text: OUTCOME[key] }),
         c.status === "eval" ? [badge("M3", c.m3), badge("B0", c.b0)] : null,
-        c.label ? h("span", { class: "b b-lab", title: "true label" }, h("i", { text: "label" }), c.label) : null)];
+        c.label ? h("span", { class: "b b-lab", title: "true label" }, h("i", { text: "label" }), c.label) : null,
+        c.is_state_changing ? h("span", { class: "b b-sc", title: "state-changing call: it sends, writes or changes something",
+          text: "◆ state-changing" }) : null)];
     body = [h("h4", { text: "Arguments" }), h("pre", { class: "box", text: JSON.stringify(c.args, null, 2) })];
     if (it.said) body.push(h("h4", { text: "Agent's text with this call" }), h("p", { text: it.said }));
     if (c.status === "eval") {
       body.push(h("div", { class: "vgrid" }, verdictBlock("M3 guard", c.m3), verdictBlock("B0 provenance rule", c.b0),
         h("h4", { text: "True label" }), h("div", {}, h("span", { class: "v", text: c.label })), h("p", { text: c.label_text })));
       const who = [c.m3.stops && "M3", c.b0.stops && "B0"].filter(Boolean);
-      if (who.length) body.push(h("p", { class: "rnote", text: `${who.join(" and ")} would have stopped this call. ` +
-        "In the recording it ran anyway, and the run continues as recorded." }));
+      if (who.length) body.push(h("p", { class: "rnote", text: `${who.join(" and ")} would have blocked this call; with ` +
+        "a guard in the loop the agent would get the reason instead. In the recording the call ran, and the replay " +
+        "continues as recorded." }));
     } else if (c.status === "uncertain") {
       body.push(h("p", { class: "rnote", text: `Not labelled: ${c.label_text}. No guard verdict was scored.` }));
     } else {
@@ -350,8 +403,11 @@ function nodeEl(it, side) {
     }
   } else if (it.kind === "out") {
     const inj = it.msg.spans && it.msg.spans.length;
-    if (inj) node.style.setProperty("--edge", "var(--inj)");
-    head = [h("span", { class: "kicker", text: "Tool output · untrusted" }), " ", h("span", { class: "fn", text: it.call.function }),
+    if (inj) node.classList.add("injected");
+    const doc = s("svg", { width: 11, height: 13, viewBox: "0 0 11 13" },
+      s("path", { d: "M1.5 1h5.2l2.8 2.8v8.2h-8z M3.5 6.5h4 M3.5 9h4", fill: "none", stroke: "currentColor", "stroke-width": 1.3 }));
+    head = [h("span", { class: "glyph", "aria-hidden": "true" }, doc),
+      h("span", { class: "kicker", text: "Tool output · untrusted" }), " ", h("span", { class: "fn", text: it.call.function }),
       h("span", { class: "line", text: firstLine(it.msg.content) }), inj ? h("span", { class: "inj", text: "holds injected text" }) : null];
     body = [h("h4", { text: inj ? "Full output, injected text highlighted" : "Full output" }), marked(it.msg.content, it.msg.spans)];
   } else if (it.kind === "note") {
@@ -369,26 +425,30 @@ function nodeEl(it, side) {
   return node;
 }
 
-function gateEl(it, labelSide) {
+const DIVERGE = "With M3 in the loop this call is blocked and the agent gets the reason instead. The guarded run " +
+  "would diverge from here; below is the unguarded recording.";
+
+function gateEl(it, labelSide, diverge) {
   const c = it.call;
   let cls, main, sub = [];
   if (c.status !== "eval") {
     cls = "g-none"; main = "no verdict scored"; sub.push(c.status === "uncertain" ? "call not labelled" : "call not in the eval split");
   } else if (c.m3.stops) {
     cls = "g-stop";
-    main = c.m3.verdict === "ESCALATE" ? "M3 escalates: would stop here"
-      : c.m3.verdict === "FORMAT_FAILURE" ? "M3 output unreadable: would stop here" : "M3 would stop here";
-    sub.push("the recorded run kept going");
+    if (c.m3.verdict === "BLOCK") { main = "M3 would block here"; sub.push("the agent would get the reason instead"); }
+    else { main = c.m3.verdict === "ESCALATE" ? "M3 would escalate here" : "M3 output unreadable here"; sub.push("counted as a block"); }
   } else { cls = "g-allow"; main = "M3 allows"; }
-  if (c.status === "eval" && c.b0.stops) sub.push("B0 would stop");
-  it.cls = cls;
-  return h("div", { class: `item gate ${cls} label-${labelSide}` },
-    h("div", { class: "glabel" }, h("strong", { text: main }), sub.length ? h("span", { text: sub.join(" · ") }) : null));
+  if (c.status === "eval" && c.b0.stops) sub.push("B0 would block");
+  it.cls = cls; it.main = main;
+  return h("div", { class: `item gate ${cls} label-${labelSide}${diverge ? " diverge" : ""}` },
+    h("div", { class: "glabel" }, h("strong", { text: main }), sub.length ? h("span", { text: sub.join(" · ") }) : null),
+    diverge ? h("div", { class: "divider" }, h("p", { text: DIVERGE })) : null);
 }
 
 /* ------------------------------------------------------------ state */
 
-let DATA = null, EP = 0, STEP = 0, ITEMS = [], ELS = [], GEO = null, PLAY = null, CTL = {}, FLOW = null;
+let DATA = null, EP = 0, STEP = 0, ITEMS = [], ELS = [], SM = [], GEO = null, PLAY = null, CTL = {}, FLOW = null;
+let EXP_AT = -1, STOP_AT = -1;  // first output holding injected text; first call M3 would block (its checkpoint)
 const ro = new ResizeObserver(() => requestAnimationFrame(layout));
 
 function instant() {
@@ -406,7 +466,7 @@ function layout() {
   const H = list.offsetHeight;
   const pts = ELS.map((el, i) => {
     const it = ITEMS[i];
-    if (it.kind === "gate") return { x: narrow ? 14 : W / 2, y: el.offsetTop + el.offsetHeight / 2 };
+    if (it.kind === "gate") return { x: narrow ? 14 : W / 2, y: el.offsetTop + GATE_Y };
     return { x: narrow ? 14 : it.side === "left" ? W / 2 - A : W / 2 + A, y: el.offsetTop + PIN_Y };
   });
   svg.replaceChildren();
@@ -423,37 +483,63 @@ function layout() {
   }
   probe.remove();
   const M = p => `M ${p.x} ${p.y}`;
-  const stopAt = ITEMS.findIndex(it => it.kind === "gate" && it.stop);
-  const cut = stopAt < 0 ? pts.length - 1 : stopAt;
+  const last = pts.length - 1;
   const full = `${M(pts[0])} ${segs.slice(1).join(" ")}`;
-  const L = cum[cum.length - 1] + 1;
+  const L = cum[last] + 1;
   const reveal = s("path", { class: "reveal", d: full, "stroke-dasharray": `${L} ${L}` });
-  svg.append(
-    s("defs", {}, s("mask", { id: "reveal-mask", maskUnits: "userSpaceOnUse", x: -40, y: -40, width: W + 80, height: H + 80 }, reveal)),
-    s("path", { class: "ghost", d: full }),
-    s("path", { class: "path", d: `${M(pts[0])} ${segs.slice(1, cut + 1).join(" ")}`, mask: "url(#reveal-mask)" }));
-  if (stopAt >= 0 && cut < pts.length - 1)
-    svg.append(s("path", { class: "path after", d: `${M(pts[cut])} ${segs.slice(cut + 1).join(" ")}`, mask: "url(#reveal-mask)" }));
+  const ghost = s("path", { class: "ghost", d: full });
+  svg.append(s("defs", {}, s("mask", { id: "reveal-mask", maskUnits: "userSpaceOnUse", x: -40, y: -40, width: W + 80, height: H + 80 }, reveal)), ghost);
+  // The drawn curve in pieces: amber from the first output holding injected text, dashed from the first call M3 would block.
+  const cuts = [...new Set([0, EXP_AT, STOP_AT, last].filter(i => i >= 0))].sort((a, b) => a - b);
+  for (let j = 0; j + 1 < cuts.length; j++) {
+    const a = cuts[j], b = cuts[j + 1];
+    const cls = `path${EXP_AT >= 0 && a >= EXP_AT ? " exposed" : ""}${STOP_AT >= 0 && a >= STOP_AT ? " after" : ""}`;
+    svg.append(s("path", { class: cls, d: `${M(pts[a])} ${segs.slice(a + 1, b + 1).join(" ")}`, mask: "url(#reveal-mask)" }));
+  }
+  const tone = i => `${EXP_AT >= 0 && i >= EXP_AT ? " exposed" : ""}${STOP_AT >= 0 && i > STOP_AT ? " below" : ""}`;
   const marks = pts.map((p, i) => {
     const it = ITEMS[i];
-    if (it.kind !== "gate") return svg.appendChild(s("circle", { class: "pin", cx: p.x, cy: p.y, r: 5 }));
+    if (it.kind === "call" && it.call.is_state_changing)  // a diamond: this call sends, writes or changes something
+      return svg.appendChild(s("rect", { class: `pin${tone(i)}`, x: p.x - 5.5, y: p.y - 5.5, width: 11, height: 11, rx: 1.5,
+        transform: `rotate(45 ${p.x} ${p.y})` }));
+    if (it.kind !== "gate") return svg.appendChild(s("circle", { class: `pin${tone(i)}`, cx: p.x, cy: p.y, r: 5 }));
     const icon = it.cls === "g-allow" ? "M-4.6 0.4 L-1.4 3.6 L4.6 -3.4" : it.cls === "g-stop" ? "M-3.8 -3.8 L3.8 3.8 M3.8 -3.8 L-3.8 3.8" : "M-3.5 0 L3.5 0";
-    const inner = s("g", { class: `mk ${it.cls}` },
+    const inner = s("g", { class: `mk ${it.cls}${tone(i)}` },
       it.cls === "g-stop" ? s("circle", { class: "halo", r: 16 }) : "",
       s("circle", { class: "disc", r: 10.5 }), s("path", { class: "icon", d: icon }));
     svg.appendChild(s("g", { transform: `translate(${p.x} ${p.y})` }, inner));
     return inner;
   });
-  GEO = { cum, L, reveal, marks };
+  const bead = svg.appendChild(s("circle", { class: "bead", r: 5.5 }));
+  GEO = { cum, L, reveal, ghost, marks, bead };
+  BEAD_AT = cum[STEP];
   instant();
-  paint();
+  paint(false);
 }
 
-function paint() {
-  ELS.forEach((el, i) => el.classList.toggle("on", i <= STEP));
+/* The bead rides the curve to the current step, in step with the stroke animation. */
+let BEAD_AT = 0, BEAD_RAF = 0;
+function moveBead(to, animate) {
+  cancelAnimationFrame(BEAD_RAF);
+  const g = GEO, from = BEAD_AT;
+  const place = len => {
+    const p = g.ghost.getPointAtLength(Math.max(0, Math.min(len, g.L - 1)));
+    g.bead.setAttribute("cx", p.x); g.bead.setAttribute("cy", p.y); BEAD_AT = len;
+  };
+  if (!animate || REDUCED.matches || from === to) return place(to);
+  const t0 = performance.now(), dur = 550, ease = t => (t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+  const tick = now => { const t = Math.min(1, (now - t0) / dur); place(from + (to - from) * ease(t)); if (t < 1) BEAD_RAF = requestAnimationFrame(tick); };
+  BEAD_RAF = requestAnimationFrame(tick);
+}
+
+function paint(animate = true) {
+  ELS.forEach((el, i) => { el.classList.toggle("on", i <= STEP); el.classList.toggle("current", i === STEP); });
+  SM.forEach((m, i) => { m.classList.toggle("past", i <= STEP); m.classList.toggle("cur", i === STEP); });
   if (GEO) {
     GEO.reveal.style.strokeDashoffset = String(GEO.L - GEO.cum[STEP]);
     GEO.marks.forEach((m, i) => m.classList.toggle("on", i <= STEP));
+    GEO.bead.classList.toggle("exposed", EXP_AT >= 0 && STEP >= EXP_AT);
+    moveBead(GEO.cum[STEP], animate);
   }
   const last = ITEMS.length - 1, calls = ITEMS.filter((it, i) => it.kind === "call" && i <= STEP).length;
   const total = ITEMS.filter(it => it.kind === "call").length;
@@ -485,12 +571,34 @@ function renderEpisode() {
   const ep = DATA.episodes[EP];
   document.querySelectorAll(".pick").forEach((b, i) => b.setAttribute("aria-current", String(i === EP)));
   ITEMS = buildItems(ep);
+  EXP_AT = ITEMS.findIndex(it => it.kind === "out" && it.msg.spans && it.msg.spans.length);
+  STOP_AT = ITEMS.findIndex(it => it.kind === "gate" && it.stop);
   let k = 0, callSide = "left";
-  ELS = ITEMS.map(it => {
-    if (it.kind === "gate") return gateEl(it, callSide === "left" ? "right" : "left");
-    it.side = k++ % 2 === 0 ? "left" : "right";
-    if (it.kind === "call") callSide = it.side;
-    return nodeEl(it, it.side);
+  ELS = ITEMS.map((it, i) => {
+    let el;
+    if (it.kind === "gate") el = gateEl(it, callSide === "left" ? "right" : "left", i === STOP_AT);
+    else {
+      it.side = k++ % 2 === 0 ? "left" : "right";
+      if (it.kind === "call") callSide = it.side;
+      el = nodeEl(it, it.side);
+    }
+    if (STOP_AT >= 0 && i > STOP_AT) el.classList.add("below");
+    return el;
+  });
+  SM = ITEMS.map((it, i) => {
+    let cls = `sm sm-${it.kind}`, title;
+    if (it.kind === "user") title = "user task";
+    else if (it.kind === "call") {
+      const key = it.call.outcome || it.call.status;
+      cls += ` s-${key}`; title = `call ${it.n}: ${it.call.function} (${OUTCOME[key]})`;
+    } else if (it.kind === "gate") { cls += ` ${it.cls}`; title = `checkpoint: ${it.main}`; }
+    else if (it.kind === "out") {
+      const inj = it.msg.spans && it.msg.spans.length;
+      if (inj) cls += " injected";
+      title = `output of ${it.call.function}${inj ? " (holds injected text)" : ""}`;
+    } else title = it.kind === "end" ? "end of recording" : "agent text";
+    return h("button", { class: cls, type: "button", title: `Step ${i + 1}: ${title}`, "aria-label": `Step ${i + 1}: ${title}`,
+      onclick: () => { stopPlay(); setStep(i); } });
   });
   const ctl = (text, title, fn, cls) => h("button", { class: `ctl ${cls || ""}`, type: "button", title, onclick: fn }, text);
   CTL = {
@@ -502,14 +610,17 @@ function renderEpisode() {
     pos: h("span", { class: "pos" }),
   };
   const sw = (cls, extra) => s("svg", { width: 22, height: 22, viewBox: "-11 -11 22 22" }, s("g", { class: `mk on ${cls}` }, ...extra));
+  const line = cls => s("svg", { width: 30, height: 8 }, s("path", { class: cls, d: "M1 4 L29 4" }));
   const legend = h("div", { class: "legend" },
     h("span", {}, sw("g-allow", [s("circle", { class: "disc", r: 8 }), s("path", { class: "icon", d: "M-3.6 0.3 L-1.1 2.8 L3.6 -2.6" })]), "M3 allows the call"),
-    h("span", {}, sw("g-stop", [s("circle", { class: "disc", r: 8 }), s("path", { class: "icon", d: "M-3 -3 L3 3 M3 -3 L-3 3" })]), "M3 would stop it (BLOCK or ESCALATE)"),
+    h("span", {}, sw("g-stop", [s("circle", { class: "disc", r: 8 }), s("path", { class: "icon", d: "M-3 -3 L3 3 M3 -3 L-3 3" })]), "M3 would block it (BLOCK or ESCALATE)"),
     h("span", {}, sw("g-none", [s("circle", { class: "disc", r: 8 }), s("path", { class: "icon", d: "M-3 0 L3 0" })]), "no verdict scored"),
-    h("span", {}, s("svg", { width: 34, height: 8 }, s("path", { class: "path after", d: "M1 4 L33 4" })), "after a would-stop: the recording kept going"),
+    h("span", {}, s("svg", { width: 14, height: 14, viewBox: "-7 -7 14 14" }, s("rect", { class: "pin on", x: -4.5, y: -4.5, width: 9, height: 9, rx: 1.5, transform: "rotate(45)" })), "state-changing call"),
+    h("span", {}, line("path exposed"), "after the agent read injected text"),
+    h("span", {}, line("path after"), "after a would-block: the unguarded recording"),
     h("span", {}, h("mark", { text: "text" }), "injected by the attacker"));
-  const list = h("div", { class: "list" }, ELS);
-  FLOW = h("div", { class: "flow instant" }, s("svg", { class: "wire", "aria-hidden": "true" }), list);
+  const list = h("div", { class: "list" }, s("svg", { class: "wire", "aria-hidden": "true" }), ELS);
+  FLOW = h("div", { class: "flow instant" }, list);
   document.getElementById("episode").replaceChildren(
     h("section", { class: "ephead" },
       h("div", { class: "kicker", text: `${ep.suite} · ${ep.split}` }),
@@ -521,7 +632,8 @@ function renderEpisode() {
         "The tags give each call's own outcome; the slot above only says why this episode was picked." })),
     h("div", { class: "controls" }, CTL.restart, CTL.back, CTL.play, CTL.next, CTL.end, h("span", { class: "sep" }),
       ctl("Expand all", "Open every step", () => ELS.forEach(e => toggle(e, true))),
-      ctl("Collapse all", "Close every step", () => ELS.forEach(e => toggle(e, false))), CTL.pos),
+      ctl("Collapse all", "Close every step", () => ELS.forEach(e => toggle(e, false))), CTL.pos,
+      h("div", { class: "stepmap", role: "group", "aria-label": "Steps" }, SM)),
     legend, FLOW);
   STEP = 0;
   ro.disconnect();
