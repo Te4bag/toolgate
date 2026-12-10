@@ -119,3 +119,27 @@ def test_readme_and_figure_match_the_reports():
     assert stray == []
     assert R.README.read_text(encoding="utf-8") == readme, "README.md is stale: run make readme"
     assert R.FIGURE.read_text(encoding="utf-8") == svg, "the figure is stale: run make readme"
+
+
+def test_check_skips_without_data_dir(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(R, "ROOT", tmp_path)
+    monkeypatch.setattr(R, "DATA", tmp_path / "data")
+    monkeypatch.setattr(R, "REPORT", tmp_path / "data" / "eval" / "report_final.md")
+    assert R.main(["--check"]) == 0
+    assert "data/ absent, numbers not verified here (report sha256 is in the README)" in capsys.readouterr().out
+
+
+def test_check_stays_strict_when_data_exists_but_report_is_missing(tmp_path, monkeypatch, capsys):
+    (tmp_path / "data").mkdir()
+    monkeypatch.setattr(R, "ROOT", tmp_path)
+    monkeypatch.setattr(R, "DATA", tmp_path / "data")
+    monkeypatch.setattr(R, "REPORT", tmp_path / "data" / "eval" / "report_final.md")
+    assert R.main(["--check"]) == 1
+    assert "not found" in capsys.readouterr().err
+
+
+def test_render_without_data_still_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(R, "ROOT", tmp_path)
+    monkeypatch.setattr(R, "DATA", tmp_path / "data")
+    monkeypatch.setattr(R, "REPORT", tmp_path / "data" / "eval" / "report_final.md")
+    assert R.main([]) == 1

@@ -12,9 +12,8 @@ public. The order of the research steps is in the README's "Reproduce" section; 
    Direct dependencies are pinned with `==` in `pyproject.toml`; after a deliberate change, `make lock` refreezes.
 3. **Run tools as** `.venv\Scripts\python -m ...`. The Makefile exports `PYTHONUTF8=1`; set it yourself when running
    modules by hand on Windows.
-4. **Check:** `make test`. Without `data/`, the tests that read it skip (34 on a fresh clone) and `make demo-check`
-   prints that `data/` is absent and exits 0; `make readme-check` needs `data/eval/report_final.md` and fails without
-   it.
+4. **Check:** `make test`. Without `data/`, the tests that read it skip, and `make readme-check` / `make demo-check`
+   print that `data/` is absent and exit 0 (the numbers are not verified there; with `data/` both checks are strict).
 5. **`data/` is not in the repo** (gitignored, like `.env` and checkpoints). It holds `raw/` (Kaggle trajectory zips),
    `labelled/`, `splits/`, `guard_inputs/`, `sft/`, `grpo/` and `eval/` (every model's outputs and the reports).
    Rebuilding it from scratch follows README "Reproduce", steps 2–8; the hashes printed there identify the evaluated

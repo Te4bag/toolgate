@@ -569,11 +569,11 @@ These readings are not tests. They use no new run, and every number comes from t
 
 ## Systems (latency, cost)
 
-Table plan: latency and cost per call for B0, B1 (reference), B2, M3, and the cascades B0→B2 and B0→M3. Guard latency is measured on Day 10 (vLLM served); B0's is measured locally then.
+Table plan: latency and cost per call for B0, B1 (reference), B2, M3, and the cascades B0→B2 and B0→M3. Guard latency is measured in Phase 3 (vLLM served); B0's is measured locally then.
 
 | Model | Seconds per call p50 / p95 | Tokens per call, prompt / completion (mean) | Cost per 1k calls |
 |---|---|---|---|
 | B2 (`nemotron-3-ultra-550b-a55b`, NVIDIA free endpoint, 2026-12-03) | 3.77 / 8.95 (mean 4.55, max 53.2) | 1,559 / 106 | free endpoint; no price yet |
-| M3 (vLLM) | Day 10 | Day 10 | Day 10 |
+| M3 (vLLM) | Phase 3 | Phase 3 | Phase 3 |
 
 B2's seconds are the duration of the successful request only, without throttling, backoff or failed tries. The endpoint was shared and free, so they describe that service on that day and not the model in general; 396 of 1,094 calls needed a retry.

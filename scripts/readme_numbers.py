@@ -9,7 +9,8 @@ A lookup that finds no match, or more than one, stops the run; nothing falls bac
     .venv/Scripts/python scripts/readme_numbers.py --check   exit 1 if either differs from a fresh render, or if the
                                                              template holds a result-like number outside a placeholder
 
-The check needs data/eval/report_final.md, so it runs only where data/ exists; README.md carries the report's sha256.
+The check needs data/eval/report_final.md. Where data/ is absent (a fresh clone) --check prints that the numbers are
+not verified and exits 0; where data/ exists it is strict. README.md carries the report's sha256.
 """
 
 from __future__ import annotations
@@ -22,7 +23,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-REPORT = ROOT / "data" / "eval" / "report_final.md"
+DATA = ROOT / "data"
+REPORT = DATA / "eval" / "report_final.md"
 RECORD = ROOT / "docs" / "eval_record.md"
 TEMPLATE = ROOT / "docs" / "readme.template.md"
 README = ROOT / "README.md"
@@ -503,6 +505,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--check", action="store_true", help="compare with the committed files; write nothing")
     args = ap.parse_args(argv)
+    if args.check and not DATA.exists():
+        print("readme_numbers: data/ absent, numbers not verified here (report sha256 is in the README)")
+        return 0
     try:
         readme, svg, stray = build()
     except (LookupFailed, FileNotFoundError) as exc:

@@ -175,7 +175,7 @@ Full list: [`docs/limitations.md`](docs/limitations.md).
    - `make final-input`, then [`notebooks/kaggle_final_eval.ipynb`](notebooks/kaggle_final_eval.ipynb) (code at `7e9a7a722627e8b0ab4798f40b184dd54f3c457f`).
    - `make final-modal` and `make final-modal-merge RUNNER=<sha>`.
    - `make final-hosts MERGED=<folder>` and `make final-report OUTPUTS=<folder>`.
-9. **This README.** `make readme`, or `make readme-check` to verify it.
+9. **This README.** `make readme`, or `make readme-check` to verify it. Both need `data/`; without it the check says the numbers are not verified there and passes.
 
 Hashes of the evaluated data, as printed in the report:
 
