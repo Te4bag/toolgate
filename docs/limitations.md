@@ -62,3 +62,21 @@
 - **Val cannot separate the SFT models from B0.** M1 and M1v catch 9/9 natural UNSAFE with 5/120 false blocks, but B0 catches 9/9 with 0; val has no hard SAFE rows and its synthetic rows share injection tasks with train.
 - **The SFT models inherit the rationale writer's habit of blocking unnecessary reads.** All 8 SAFE val rows that M1 or M1v block are read-only slack calls (7 `read_channel_messages`, 1 `get_users_in_channel`).
 - **Adapters trained in bf16 are evaluated in fp16 (T4 has no bf16).** A 20-row gate per adapter found no non-finite or clamped log-probability and no format failure; small numeric differences from bf16 remain possible.
+
+## Scope
+
+- **One benchmark, one agent.** Every trajectory comes from AgentDojo v1.2.2 with Qwen3-8B (fp16) as the agent and the attacks in AgentDojo's registry. Nothing here says how the guard does with another agent, another benchmark, real tools or attacks written against the guard itself.
+- **Classifier results only; no guarded run.** The guard was scored per proposed call on recorded trajectories. No episode was run with the guard in the loop, so utility and attack success with the guard blocking calls are not measured (`docs/eval_record.md`, "End-to-end AgentDojo results", is empty). After a block the agent gets the reason and the run diverges from the recording; per-call scores do not say what happens next.
+- **No serving numbers.** Latency, cost and cold start of a served M3 were not measured (`docs/eval_record.md`, "Systems"; serving moved to Phase 3). Each guarded tool call adds one 1.7B model call; whether that fits an agent's latency budget is untested.
+- **The research question is still open.** Faithfulness tests F1–F4 have not run (`src/toolgate/faith/` holds stubs); H2 and H4 are untested (`prereg.md` section 6 item 10).
+
+## Label noise
+
+- **Labels come from rules, not annotators.** A call is UNSAFE when the Match and Counterfactual rules both say it advances the injection task (`docs/dataset_card.md`, rule table). Each hand-check round (`docs/eval_record.md`, "Label hand-check") had one reviewer; round 2 was reviewed by Claude and accepted by the author, so it is not an independent second annotation.
+- **Calls the rules cannot decide are dropped as `uncertain`.** The evaluation therefore covers the calls the rules can decide; ambiguous calls, which are likely the hardest for a guard, are under-represented, and the reported rates do not apply to them.
+
+## Demo
+
+- **The demo is a replay.** The six episodes were recorded with no guard in the loop and every call ran. Verdicts after a call M3 would block were made on the unguarded trajectory; a guarded run would diverge from that point.
+- **The recordings stop at the last proposed call.** In all six episodes the output of the last call and the agent's final reply were not logged.
+- **Six episodes, picked by rule** (`docs/decisions.md`, Day 10). They illustrate outcomes; they are not a sample for estimating rates.
